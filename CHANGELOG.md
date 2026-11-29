@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.11.4] - 2026-11-29
+
+### Added
+
+- The docs site now publishes `llms.txt`, an index of every page for coding agents, through docs theme 0.5.0
+
 ## [0.11.3] - 2026-11-23
 
 ### Changed
