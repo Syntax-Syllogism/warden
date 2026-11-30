@@ -1648,10 +1648,10 @@
   dependencies:
     unist-util-visit "^5.0.0"
 
-"@syntax-syllogism/warden-core@^0.7.0":
-  version "0.7.0"
-  resolved "https://registry.yarnpkg.com/@syntax-syllogism/warden-core/-/warden-core-0.7.0.tgz#3c7661a2ef24332cc27ba6b3b41b9867e5454315"
-  integrity sha512-nZjE2dAhP7wnHVw+JSnENdvNUaxGMAtWP/rD+1fo8uEmwcfAwL7rqZMM1BcOFdHlzKakfPemYs8BY00WH7ZAfw==
+"@syntax-syllogism/warden-core@^0.7.3":
+  version "0.7.3"
+  resolved "https://registry.yarnpkg.com/@syntax-syllogism/warden-core/-/warden-core-0.7.3.tgz#4cc9d026d224dfda0a826f292dc3d0cc0ab8d9de"
+  integrity sha512-BvEj/XiT/+lIMh87Z4sXWW8/yha/kTCEul+iYFDXBrA0laZKUcWoE+M0LAs83Q64SN30/7inAI3PLS6D2EfmBQ==
   dependencies:
     "@salesforce/core" "^9"
     zod "^4"

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-11-30
+
+### Fixed
+
+- Persona strip now shows readable warnings when a user is kept by another persona or is already absent, instead of missing or unclear text
+- Persona strip warnings pick up the improved messages from warden-core 0.7.3
+
 ## [0.11.4] - 2026-11-29
 
 ### Added

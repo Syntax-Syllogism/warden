@@ -124,6 +124,14 @@ Would unfreeze.
 
 Unfroze.
 
+# alreadyAbsent
+
+Already absent: %s.
+
+# keptByOtherPersona
+
+Kept %s.
+
 # alreadyInactive
 
 Already inactive.

@@ -990,7 +990,7 @@ describe('warden user lifecycle commands', () => {
 
     expect(result.summary.changed).to.equal(1);
     expect(result.users[0].warnings).to.include(
-      'removedUnmanagedGrant: Support Read for Username:regrant@example.com.'
+      'Removed Support Read from Username:regrant@example.com, but the ledger has no record of persona "support" granting it.'
     );
     expect(ledgerUpdate.called).to.equal(false);
   });
