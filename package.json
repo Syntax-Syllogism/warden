@@ -1,7 +1,7 @@
 {
   "name": "@syntax-syllogism/warden",
   "description": "a sf cli plugin for user lifecycle administration",
-  "version": "0.11.5",
+  "version": "0.11.6",
   "packageManager": "yarn@1.22.22",
   "repository": {
     "type": "git",
@@ -27,7 +27,7 @@
     "@oclif/plugin-command-snapshot": "^5.1.9",
     "@salesforce/cli-plugins-testkit": "^5.3.10",
     "@salesforce/dev-scripts": "^10",
-    "@syntax-syllogism/docs-theme": "^0.4.0",
+    "@syntax-syllogism/docs-theme": "^0.5.2",
     "@types/node": "^22",
     "@types/pluralize": "^0.0.33",
     "c8": "^11.0.0",

@@ -1641,10 +1641,10 @@
   dependencies:
     tslib "^2.6.2"
 
-"@syntax-syllogism/docs-theme@^0.4.0":
-  version "0.4.0"
-  resolved "https://npm.pkg.github.com/download/@syntax-syllogism/docs-theme/0.4.0/64f6852ef62db3766b6592a4763ef2167a864aaf#64f6852ef62db3766b6592a4763ef2167a864aaf"
-  integrity sha512-lT7rnbLv2SJfK/wX4XroMwpwi/1ayIBJf1hh4w0ut5ZRwXoLnmPY5Uzfk/nTkKEYWC4hf5HAmlenNDwRnTeVyA==
+"@syntax-syllogism/docs-theme@^0.5.2":
+  version "0.5.2"
+  resolved "https://npm.pkg.github.com/download/@syntax-syllogism/docs-theme/0.5.2/eaa7c64d179aea29db39c6f1fed445eb5f8282be#eaa7c64d179aea29db39c6f1fed445eb5f8282be"
+  integrity sha512-KqKLx74R/cBk/GY8aCrzpYj7MnO98i9MHuIR+Sj8YxTm9XbBPqgZeDTxyg++NTRug5bvdVZ6Wlvh9js+PAvhmQ==
   dependencies:
     unist-util-visit "^5.0.0"
 
