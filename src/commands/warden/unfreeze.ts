@@ -49,6 +49,7 @@ export default class UserUnfreeze extends WardenCommand<LifecycleResult> {
   public static readonly examples = messages.getMessages('examples');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     user: userFlag,
     'users-def': usersDefFlag,
@@ -80,8 +81,8 @@ export default class UserUnfreeze extends WardenCommand<LifecycleResult> {
         selection = await promptUserSelection();
         prompts.push(
           selection === 'user'
-            ? { key: 'user', prompt: () => promptText('User match (field:value)') }
-            : { key: 'users-def', prompt: () => promptExistingFile('Users definition file') }
+            ? { key: 'user', prompt: (): Promise<string> => promptText('User match (field:value)') }
+            : { key: 'users-def', prompt: (): Promise<string> => promptExistingFile('Users definition file') }
         );
       }
       if (hasUsersDef || selection === 'users-def') {

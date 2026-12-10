@@ -24,7 +24,7 @@ import {
   type PersonaImportPlan,
 } from '../userShared/personaImportRequest.js';
 import { type PersonaDiff, diffPersonaDocuments, readOrgPersonas, readPersonaFile } from '../userShared/personas.js';
-import { applyProvisionRequest, planProvisionRequest } from '../userShared/provisionRequest.js';
+import { planProvisionRequest } from '../userShared/provisionRequest.js';
 import {
   applyStripRequest,
   planStripRequest,
@@ -37,9 +37,9 @@ import {
   serializeCaptureState,
   type SerializedCaptureState,
 } from '../userShared/orgWrites.js';
-import { writeProvisionLedger } from '../userShared/provisionLedger.js';
-import { runAccessRequest, type AccessRequestInput } from '../userShared/accessRequest.js';
-import { runDiffRequest, type DiffRequestInput, type DiffRequestResult } from '../userShared/diffRequest.js';
+import { applyProvisionWithAudit, insufficientLicenseError } from '../userShared/provisionLedger.js';
+import { runAccessRequest } from '../userShared/accessRequest.js';
+import { runDiffRequest, type DiffRequestResult } from '../userShared/diffRequest.js';
 import { defaultSnapshotOut, runSnapshotRequest } from '../userShared/snapshotRequest.js';
 import { requireExactlyOne } from '../userShared/targetFlags.js';
 import { toOperationError } from './errors.js';
@@ -276,7 +276,7 @@ const access: ReadOperation<AccessOptions> = {
   async run(conn, options, ctx) {
     try {
       ctx.onProgress({ phase: 'resolve' });
-      return (await runAccessRequest(requiredConnection(conn), options as AccessRequestInput)).result;
+      return (await runAccessRequest(requiredConnection(conn), options)).result;
     } catch (error) {
       return toOperationError(error);
     }
@@ -304,7 +304,7 @@ const diff: ReadOperation<DiffOptions> = {
         ...request,
         usersDef: resolveOptionalPath(ctx, request.usersDef),
         personasDef: resolveOptionalPath(ctx, request.personasDef),
-      } as DiffRequestInput);
+      });
       reportCount(ctx, diffFailureCount(result, failOnDrift));
       return result;
     } catch (error) {
@@ -471,32 +471,18 @@ const provision: WriteOperation<ProvisionOptions, ProvisionOperationPlan, Provis
         ctx.onProgress({ phase: 'apply' });
         const connection = requiredConnection(conn);
         const capturedWrites = plan.ledger ? captureProvisioningWrites(connection, plan.ledger.capture) : undefined;
-        const output = await applyProvisionRequest(
-          capturedWrites?.connection ?? connection,
-          plan.core,
-          provisionMessages.getMessage.bind(provisionMessages)
-        );
-        if (capturedWrites && plan.ledger) {
-          try {
-            await writeProvisionLedger(connection, {
-              state: capturedWrites.state,
-              output,
-              personasDoc: plan.ledger.personasDoc,
-              warn: (message) => ctx.notice(message),
-            });
-          } catch (error) {
-            ctx.notice(`Warden org ledger write failed: ${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
+        const getMessage = provisionMessages.getMessage.bind(provisionMessages);
+        // Reconciliation Run logging is oclif-only.
+        const output = await applyProvisionWithAudit(connection, plan.core, {
+          capture: capturedWrites,
+          personasDoc: plan.ledger?.personasDoc,
+          warn: (message) => ctx.notice(message),
+          getMessage,
+        });
         reportFailed(ctx, output.summary);
-        if (plan.failOnInsufficientLicense && output.licenses?.some((license) => license.shortfall > 0)) {
-          const shortfalls = output.licenses
-            .filter((license) => license.shortfall > 0)
-            .map((license) => `${license.licenseName} (${license.shortfall})`)
-            .join(', ');
-          throw Object.assign(new Error(provisionMessages.getMessage('errorInsufficientLicense', [shortfalls])), {
-            result: output,
-          });
+        if (plan.failOnInsufficientLicense) {
+          const error = insufficientLicenseError(output, getMessage);
+          if (error) throw error;
         }
         return { ...output, personaSource: plan.personaSourceLabel };
       } catch (error) {
@@ -577,7 +563,7 @@ const lifecycleOperation = (
   kind: 'write',
   descriptor: {
     id,
-    cliId: id.replace('.', ':') as 'warden:freeze' | 'warden:unfreeze',
+    cliId: id.replace('.', ':'),
     title,
     summary,
     effects: ['org-write'],
@@ -710,6 +696,7 @@ const strip: WriteOperation<StripOptions, StripOperationPlan, LifecycleResult> =
         invalidUserMatchField: (field) => stripMessages.getMessage('errorInvalidUserMatchField', [field]),
         warn: (message) => ctx.notice(message),
         ctx: useCaseContext(ctx),
+        refreshHeldAssignments: true,
       });
       reportFailed(ctx, result.summary);
       return result;

@@ -48,6 +48,8 @@ Its plan plus `--confirm` flow replaces sf's warning acknowledgement, so
 `strip --snapshot` writes its snapshot during apply, before its first org DML,
 never during `--plan`. In persona mode, persona-assignment and ledger revocation bookkeeping run
 for both persona sources (`file` and `org`) when the warden-base records are available.
+Apply checks which persona assignments are still Active before revoking them.
+If the read fails, sfd warns and uses the assignments from the confirmed plan.
 
 Confirmation hashes are single use and expire after ten minutes. A changed plan
 needs a new approval. The host's safety rules are in sfd's own documentation.
@@ -87,3 +89,19 @@ loads `lib/sfd/operations.js`, so an old `lib/` directory runs old operations.
 
 `warden diff --fail-on-drift` exits 1 when its comparison finds drift. Without
 the flag, drift is reported in the result but exits 0 unless a user failed.
+
+## Refreshing the vendored contract
+
+1. Copy `packages/sfd-plugin/index.d.ts` from the chosen sfd commit over
+   `src/sfd/contract.d.ts`. The upstream file has neither the vendoring header
+   nor `/* eslint-disable */`, so add the `/* eslint-disable */` line back under
+   the header. Then run `yarn format`, because the vendored copy is
+   Prettier-formatted.
+2. Set the first line's commit to the chosen full hash, so the header still
+   reads as the vendoring comment the test parses. Set
+   `sfd.contract.commit` and `sfd.contract.version` in `package.json` to that
+   commit's hash and sfd package version.
+3. Raise `sfd.requires.sfd` if the contract needs a newer host. The version
+   recorded in `sfd.contract.version` must satisfy that requirement.
+4. Run `yarn test`. `test/sfd/contractVersion.test.ts` fails if the header
+   commit, the recorded commit, or the recorded version disagree.

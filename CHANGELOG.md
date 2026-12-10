@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-12-10
+
+### Changed
+- `strip` apply now re-checks which persona assignments are still Active before revoking them, and falls back to the assignments from the confirmed plan if that read fails
+- Warden now requires Node.js 22 or later
+
+### Fixed
+- `provision` now writes its org audit records (ledger, run, and item entries) when applying changes fails partway through
+
 ## [0.11.6] - 2026-12-09
 
 ### Changed

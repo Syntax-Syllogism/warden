@@ -130,7 +130,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserFreeze.run([]);
     expect(result.summary.changed).to.equal(1);
@@ -160,7 +160,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserFreeze.run([]);
@@ -213,7 +213,7 @@ describe('warden user lifecycle commands', () => {
     sinon.stub(UserFreeze.prototype as unknown as Record<string, unknown>, 'parse').resolves({
       flags: interactiveFlags,
       raw: Object.keys(interactiveFlags).map((flag) => ({ type: 'flag', flag })),
-    } as never);
+    });
     const confirmStub = sinon
       .stub(UserFreeze.prototype as unknown as { confirm: () => Promise<boolean> }, 'confirm')
       .resolves(true);
@@ -266,7 +266,7 @@ describe('warden user lifecycle commands', () => {
           out: join(dir, `${name}.json`),
           'api-version': undefined,
         },
-      } as never);
+      });
       // Keep command invocations sequential so each command's process-exit state is isolated.
       // eslint-disable-next-line no-await-in-loop
       const result = await command.run(['--json']);
@@ -308,7 +308,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserFreeze.run(['--json']);
     const missing = result.users.find((user) => user.key === 'Username:missing@example.com');
@@ -331,7 +331,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
     const freezeResult = await UserFreeze.run(['--json']);
     expect(freezeResult.summary.failed).to.equal(1);
     expect(process.exitCode).to.equal(1);
@@ -348,7 +348,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
     const unfreezeResult = await UserUnfreeze.run(['--json']);
     expect(unfreezeResult.summary.failed).to.equal(1);
     expect(process.exitCode).to.equal(1);
@@ -365,7 +365,7 @@ describe('warden user lifecycle commands', () => {
         out: snapshotPath,
         'api-version': undefined,
       },
-    } as never);
+    });
     const snapshotResult = await UserSnapshot.run(['--json']);
     expect(snapshotResult.summary.failed).to.equal(1);
     expect(process.exitCode).to.equal(1);
@@ -393,7 +393,7 @@ describe('warden user lifecycle commands', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
     const confirm = sinon.stub(UserFreeze.prototype as unknown as Record<string, unknown>, 'confirm').resolves(true);
 
     await UserFreeze.run([]);
@@ -429,7 +429,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserFreeze.run(['--json']);
     expect(result.summary.changed).to.equal(1);
@@ -462,7 +462,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserUnfreeze.run(['--json']);
     expect(result.users[0].status).to.equal('planned');
@@ -551,7 +551,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
     const actions = result.users[0].actions.map((action) => `${action.key}${action.count ? `:${action.count}` : ''}`);
@@ -639,7 +639,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': join(dir, 'result.csv'),
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
 
@@ -726,7 +726,7 @@ describe('warden user lifecycle commands', () => {
           ])
         ),
       },
-    } as never);
+    });
     sinon.stub(promptRuntime, 'select').onFirstCall().resolves('all-personas').onSecondCall().resolves('file');
     sinon.stub(promptRuntime, 'input').resolves(personasPath);
     sinon.stub(promptRuntime, 'checkbox').resolves([]);
@@ -866,7 +866,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': undefined,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
 
@@ -984,7 +984,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': undefined,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
 
@@ -1091,7 +1091,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserSnapshot.run(['--json']);
     const snapshot = JSON.parse(readFileSync(out, 'utf8')) as { org?: string; users: Array<Record<string, unknown>> };
@@ -1225,7 +1225,7 @@ describe('warden user lifecycle commands', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserRestore.run(['--json']);
     const actions = result.users[0].actions.map((action) => `${action.key}${action.count ? `:${action.count}` : ''}`);
@@ -1310,7 +1310,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserRestore.run(['--json']);
     const assignmentAction = result.users[0].actions.find((action) => action.key === 'assignedPermissionSet');
@@ -1407,7 +1407,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserRestore.run(['--json']);
     expect(result.users[0].actions.map((action) => action.key)).to.deep.equal(['unfrozen']);
@@ -1465,7 +1465,7 @@ describe('warden user lifecycle commands', () => {
         snapshot: snapshotPath,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
     const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
@@ -1511,7 +1511,7 @@ describe('warden user lifecycle commands', () => {
         snapshot: snapshotPath,
         'api-version': undefined,
       },
-    } as never);
+    });
     sinon.stub(UserStrip.prototype as unknown as Record<string, unknown>, 'confirm').resolves(false);
 
     try {
@@ -1571,7 +1571,7 @@ describe('warden user lifecycle commands', () => {
           out: snapshotPath,
           'api-version': undefined,
         },
-      } as never);
+      });
     await UserSnapshot.run(['--json']);
     snapshotParseStub.restore();
 
@@ -1583,7 +1583,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserRestore.run(['--json']);
     expect(result.users[0].actions.map((action) => action.key)).to.include.members(['wouldActivate', 'wouldUnfreeze']);
@@ -1643,7 +1643,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
     const confirmStub = sinon
       .stub(UserRestore.prototype as unknown as Record<string, unknown>, 'confirm')
       .resolves(false);
@@ -1699,7 +1699,7 @@ describe('warden user lifecycle commands', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserRestore.run(['--json']);
     expect(result.users[0].status).to.equal('unchanged');
@@ -1796,7 +1796,7 @@ describe('warden user lifecycle commands', () => {
         'keep-queues': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
     expect(events).to.deep.equal([
@@ -1872,7 +1872,7 @@ describe('warden user lifecycle commands', () => {
         'keep-queues': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
     const removalAction = result.users[0].actions.find((action) => action.key === 'removedPermissionSet');
@@ -1940,7 +1940,7 @@ describe('warden user lifecycle commands', () => {
         'keep-queues': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserStrip.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
@@ -1975,7 +1975,7 @@ describe('warden user lifecycle commands', () => {
         'users-def': usersPath,
         out,
       },
-    } as never);
+    });
     const result = await UserSnapshot.run(['--json']);
     expect(result.users.map((user) => user.status)).to.deep.equal(['failed', 'unchanged']);
     expect(result.users[1].isFrozen).to.equal(undefined);
@@ -2018,7 +2018,7 @@ describe('warden user lifecycle commands', () => {
         snapshot: snapshotPath,
         'dry-run': true,
       },
-    } as never);
+    });
     const result = await UserRestore.run(['--json']);
     expect(result.users.map((user) => user.key)).to.deep.equal([
       'Unknown:bad',

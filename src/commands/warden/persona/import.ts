@@ -13,6 +13,7 @@ export default class PersonaImport extends WardenCommand<PersonaPromotionResult 
   public static readonly description = messages.getMessage('description');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     input: Flags.file({ exists: true, required: true, summary: messages.getMessage('flags.input.summary') }),
     prune: Flags.boolean({ default: false, summary: messages.getMessage('flags.prune.summary') }),

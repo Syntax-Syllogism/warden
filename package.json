@@ -1,7 +1,7 @@
 {
   "name": "@syntax-syllogism/warden",
   "description": "a sf cli plugin for user lifecycle administration",
-  "version": "0.11.6",
+  "version": "0.11.7",
   "packageManager": "yarn@1.22.22",
   "repository": {
     "type": "git",
@@ -16,9 +16,7 @@
     "@oclif/core": "^5",
     "@salesforce/core": "^9",
     "@salesforce/sf-plugins-core": "^13",
-    "@syntax-syllogism/warden-core": "^0.7.3",
-    "eta": "^4.1.0",
-    "pluralize": "^8.0.0",
+    "@syntax-syllogism/warden-core": "^0.8.0",
     "zod": "^4"
   },
   "devDependencies": {
@@ -26,19 +24,19 @@
     "@commitlint/config-conventional": "^17.8.1",
     "@oclif/plugin-command-snapshot": "^5.1.9",
     "@salesforce/cli-plugins-testkit": "^5.3.10",
-    "@salesforce/dev-scripts": "^10",
+    "@salesforce/dev-scripts": "^15",
     "@syntax-syllogism/docs-theme": "^0.5.2",
     "@types/node": "^22",
-    "@types/pluralize": "^0.0.33",
     "c8": "^11.0.0",
-    "eslint-plugin-sf-plugin": "^1.18.6",
+    "eslint": "^10",
+    "eslint-plugin-sf-plugin": "^3",
     "husky": "^9.1.7",
     "lint-staged": "15",
     "markdownlint-cli2": "^0.22.1",
     "oclif": "^4.24.0",
     "prettier": "^2.8.8",
     "ts-node": "^10.9.2",
-    "typescript": "^5.9"
+    "typescript": "^6"
   },
   "resolutions": {
     "**/mocha/js-yaml": "^4.3.2",
@@ -58,7 +56,7 @@
     "markdown-it": "^14.3.3"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.0.0"
   },
   "files": [
     "/lib",
@@ -100,6 +98,11 @@
     "cli": "./cli.json",
     "requires": {
       "sfd": ">=0.7.0"
+    },
+    "contract": {
+      "source": "sfd",
+      "commit": "2be898fdd5fc5973c1952b63aea03a39fe1ae21c",
+      "version": "0.7.0"
     }
   },
   "scripts": {
@@ -115,7 +118,7 @@
     "lint:md": "markdownlint-cli2 \"./**/*.md\"",
     "lint:md:fix": "markdownlint-cli2 --fix \"./**/*.md\"",
     "postpack": "sf-clean --ignore-signing-artifacts",
-    "prepack": "sf-prepack",
+    "prepack": "sf-prepack && oclif lock",
     "prepare": "husky",
     "sync:base-contract": "node scripts/sync-base-contract.mjs",
     "test": "wireit",
@@ -150,11 +153,9 @@
       "clean": "if-file-deleted"
     },
     "format": {
-      "command": "prettier --write \"+(src|test|schemas)/**/*.+(ts|js|json)|command-snapshot.json\"",
+      "command": "prettier --write \"{src,test}/**/*.{ts,js,json}\" \"command-snapshot.json\"",
       "files": [
-        "src/**/*.ts",
-        "test/**/*.ts",
-        "schemas/**/*.json",
+        "{src,test}/**/*.{ts,js,json}",
         "command-snapshot.json",
         ".prettier*"
       ],
@@ -166,7 +167,7 @@
         "src/**/*.ts",
         "test/**/*.ts",
         "messages/**",
-        "**/.eslint*",
+        "eslint.config.mjs",
         "**/tsconfig.json"
       ],
       "output": []
@@ -184,6 +185,7 @@
         "test:compile",
         "test:only",
         "test:cli-reference",
+        "test:deprecation-policy",
         "lint"
       ]
     },
@@ -193,10 +195,12 @@
         "FORCE_COLOR": "2"
       },
       "files": [
+        "package.json",
         "test/**/*.ts",
         "test/fixtures/warden-base-contract.json",
         "src/**/*.ts",
         "**/tsconfig.json",
+        "eslint.config.mjs",
         ".mocha*",
         "!*.nut.ts",
         ".nycrc"
@@ -216,34 +220,19 @@
       ],
       "output": []
     },
-    "test:command-reference": {
-      "command": "node --loader ts-node/esm --no-warnings=ExperimentalWarning \"./bin/dev.js\" commandreference:generate --erroronwarnings",
-      "files": [
-        "src/**/*.ts",
-        "messages/**",
-        "package.json"
-      ],
-      "output": [
-        "tmp/root"
-      ]
-    },
     "test:deprecation-policy": {
       "command": "node --loader ts-node/esm --no-warnings=ExperimentalWarning \"./bin/dev.js\" snapshot:compare",
       "files": [
-        "src/**/*.ts"
+        "src/**/*.ts",
+        "messages/**",
+        "bin/dev.js",
+        "command-snapshot.json",
+        "package.json"
       ],
       "output": [],
       "dependencies": [
         "compile"
       ]
-    },
-    "test:json-schema": {
-      "command": "node --loader ts-node/esm --no-warnings=ExperimentalWarning \"./bin/dev.js\" schema:compare",
-      "files": [
-        "src/**/*.ts",
-        "schemas"
-      ],
-      "output": []
     },
     "link-check": {
       "command": "node -e \"process.exit(process.env.CI ? 0 : 1)\" || linkinator \"**/*.md\" --skip \"CHANGELOG.md|node_modules|test/|confluence.internal.salesforce.com|my.salesforce.com|warden/docs/media/|%s\" --markdown --retry --directory-listing --verbosity error",

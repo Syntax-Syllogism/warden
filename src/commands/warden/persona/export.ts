@@ -15,6 +15,7 @@ export default class PersonaExport extends WardenCommand<PersonaExportResult> {
   public static readonly description = messages.getMessage('description');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     output: Flags.string({ required: true, summary: messages.getMessage('flags.output.summary') }),
     'api-version': apiVersionFlag,

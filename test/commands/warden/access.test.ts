@@ -154,7 +154,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     const output = sfCommandStubs.log
       .getCalls()
@@ -176,7 +176,7 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     const output = sfCommandStubs.log.firstCall.args[0] as string;
     expect(output.split('\n')[0]).to.include(',enabled');
@@ -193,11 +193,11 @@ describe('warden user access command', () => {
         output: 'json',
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserAccess.run([]);
     expect(result.targetType).to.equal('vf-page');
     expect(result.rows[0].access).to.deep.equal({ kind: 'enabled', enabled: true });
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('"enabled": true');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('"enabled": true');
   });
 
   it('serializes custom-permission access in csv output', async () => {
@@ -210,7 +210,7 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     expect((sfCommandStubs.log.firstCall.args[0] as string).split('\n')[0]).to.include(',enabled');
   });
@@ -225,7 +225,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     const output = sfCommandStubs.log.firstCall.args[0] as string;
     expect(output).to.include('Tab: Account');
@@ -312,11 +312,11 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserAccess.run([]);
     expect(result.rows).to.have.length(2);
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('Record Type: Account.Business_Account');
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('Default');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('Record Type: Account.Business_Account');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('Default');
   });
 
   it('defaults to human output when output flag is omitted', async () => {
@@ -329,7 +329,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     expect(sfCommandStubs.log.called).to.equal(true);
     expect(
@@ -350,7 +350,7 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     expect(sfCommandStubs.log.calledOnce).to.equal(true);
     expect(sfCommandStubs.warn.calledOnce).to.equal(true);
@@ -374,10 +374,10 @@ describe('warden user access command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     expect(sfCommandStubs.log.calledOnce).to.equal(true);
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('Field: Account.CustomField__c');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('Field: Account.CustomField__c');
     expect(readFileSync(outputFile, 'utf8').split('\n').filter(Boolean)).to.have.length(2);
   });
 
@@ -392,7 +392,7 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
     try {
       await UserAccess.run([]);
       expect.fail('Expected the output conflict to throw.');
@@ -414,7 +414,7 @@ describe('warden user access command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserAccess.run([]);
     expect(result.targetType).to.equal('field');
     expect(sfCommandStubs.log.called).to.equal(false);
@@ -434,7 +434,7 @@ describe('warden user access command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     expect(sfCommandStubs.log.called).to.equal(false);
     expect(JSON.parse(readFileSync(outputFile, 'utf8'))).to.have.property('status', 0);
@@ -450,7 +450,7 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     await UserAccess.run([]);
     expect(sfCommandStubs.log.getCalls().map((call) => call.args[0])).to.have.length(2);
@@ -467,12 +467,12 @@ describe('warden user access command', () => {
         output: 'json',
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserAccess.run([]);
     expect(result.targetType).to.equal('object');
     expect(result.rows[0].access).to.deep.include({ read: true });
     expect(sfCommandStubs.log.called).to.equal(true);
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('"targetType": "object"');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('"targetType": "object"');
   });
 
   it('throws actionable error for unsupported type', async () => {
@@ -485,7 +485,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     let caught: unknown;
     try {
       await UserAccess.run([]);
@@ -509,7 +509,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     const output = sfCommandStubs.log
       .getCalls()
@@ -531,7 +531,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     let caught: unknown;
     try {
       await UserAccess.run([]);
@@ -595,7 +595,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserAccess.run([]);
     const output = sfCommandStubs.log
       .getCalls()
@@ -701,13 +701,13 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserAccess.run([]);
     expect(result.rows).to.have.length(1);
     expect(result.rows[0].sourceName).to.equal('Account Readers');
     expect(result.rows[0].assignmentType).to.equal('PermissionSet');
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('Access for Jane Smith: Account.CustomField__c');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('Access for Jane Smith: Account.CustomField__c');
   });
 
   it('supports reverse object access scoped by SObject and JSON output', async () => {
@@ -746,12 +746,12 @@ describe('warden user access command', () => {
         output: 'json',
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserAccess.run([]);
     expect(result.targetName).to.equal('Account');
     expect(result.rows[0].targetName).to.equal('Account');
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('"targetType": "object"');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('"targetType": "object"');
   });
 
   it('shows field targets and sorts them in reverse SObject human output', async () => {
@@ -791,7 +791,7 @@ describe('warden user access command', () => {
         output: 'human',
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserAccess.run([]);
     expect(result.rows.map((row) => row.targetName)).to.deep.equal(['Account.A__c', 'Account.B__c']);
@@ -834,11 +834,11 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserAccess.run([]);
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include(',targetName,');
-    expect(sfCommandStubs.log.firstCall.args[0] as string).to.include('Account.A__c');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include(',targetName,');
+    expect(sfCommandStubs.log.firstCall.args[0]).to.include('Account.A__c');
   });
 
   it('sorts reverse PSG rows by ids when display labels collide', async () => {
@@ -899,7 +899,7 @@ describe('warden user access command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserAccess.run([]);
     expect(result.rows.map((row) => row.sourceId)).to.deep.equal(['0PG1', '0PG2']);
@@ -910,7 +910,7 @@ describe('warden user access command', () => {
     const runWithFlags = async (flags: Record<string, unknown>): Promise<unknown> => {
       sinon.stub(UserAccess.prototype as unknown as Record<string, unknown>, 'parse').resolves({
         flags: { 'target-org': { getConnection: () => conn }, output: 'human', 'api-version': undefined, ...flags },
-      } as never);
+      });
       try {
         await UserAccess.run([]);
         return undefined;
@@ -961,7 +961,7 @@ describe('warden user access command', () => {
           output: 'human',
           'api-version': undefined,
         },
-      } as never);
+      });
       try {
         await UserAccess.run([]);
         return '';

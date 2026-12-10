@@ -1,0 +1,86 @@
+import type { Connection } from '@salesforce/core';
+
+export type JsonRecord = Record<string, unknown>;
+export type SaveResult = { success?: boolean; id?: string; errors?: unknown[] };
+export const COLLECTION_BATCH_SIZE = 200;
+
+export const asArray = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
+
+export const soqlLiteral = (value: string): string => `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+
+export const chunk = <T>(items: readonly T[], size = COLLECTION_BATCH_SIZE): T[][] => {
+  const batches: T[][] = [];
+  for (let start = 0; start < items.length; start += size) batches.push(items.slice(start, start + size));
+  return batches;
+};
+
+export const bestEffortOrgWrite = async <T>(
+  operation: () => Promise<T>,
+  warn: (message: string) => void,
+  label: string
+): Promise<T | undefined> => {
+  try {
+    return await operation();
+  } catch (error) {
+    warn(`Warden org ${label} write failed: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+};
+
+export type BatchFailureMode = 'warn' | 'throw';
+
+type BatchOptions = {
+  label: string;
+} & ({ failureMode?: 'warn'; warn: (message: string) => void } | { failureMode: 'throw' });
+
+export const saveCollectionBatches = async <T>(
+  records: readonly T[],
+  save: (batch: T[]) => Promise<SaveResult | SaveResult[]>,
+  options: BatchOptions
+): Promise<SaveResult[]> => {
+  const batches = chunk(records);
+  const allResults: SaveResult[] = [];
+  for (const [index, batch] of batches.entries()) {
+    const label = `${options.label} batch ${index + 1}/${batches.length}`;
+    /* eslint-disable no-await-in-loop */
+    const result =
+      options.failureMode === 'throw'
+        ? await save(batch)
+        : await bestEffortOrgWrite(() => save(batch), options.warn, label);
+    /* eslint-enable no-await-in-loop */
+    if (!result) continue;
+    const results = asArray(result);
+    if (options.failureMode === 'throw') {
+      const errors = results.flatMap((item) => (item.success === false ? item.errors ?? [item] : []));
+      if (errors.length > 0) throw new Error(`${options.label} failed: ${JSON.stringify(errors)}`);
+    } else {
+      if (results.length !== batch.length) {
+        options.warn(`Warden org ${label} returned ${results.length} result(s) for ${batch.length} record(s).`);
+      }
+      const failures = results.filter((item) => item.success !== true);
+      if (failures.length > 0) {
+        options.warn(`Warden org ${label} returned ${failures.length} failed record(s).`);
+      }
+    }
+    allResults.push(...results);
+  }
+  return allResults;
+};
+
+export const saveBatches = async (
+  connection: Connection,
+  objectName: string,
+  operation: 'create' | 'update',
+  records: JsonRecord[],
+  options: { warn: (message: string) => void; label: string; failureMode?: BatchFailureMode }
+): Promise<SaveResult[] | undefined> => {
+  const results = await saveCollectionBatches(
+    records,
+    (batch) =>
+      connection.sobject(objectName)[operation](batch as Array<JsonRecord & { Id: string }>, { allOrNone: false }),
+    options.failureMode === 'throw'
+      ? { label: options.label, failureMode: 'throw' }
+      : { label: options.label, warn: options.warn }
+  );
+  return records.length === 0 || results.some((result) => result.success === true) ? results : undefined;
+};

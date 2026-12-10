@@ -118,7 +118,7 @@ const operation = (
   id: string
 ): { run: (conn: unknown, options: unknown, ctx: ReturnType<typeof context>) => Promise<unknown> } => {
   const found = operations.operations.find((candidate) => candidate.descriptor.id === id);
-  if (!found || found.kind !== 'read') throw new Error(`Missing read operation ${id}`);
+  if (found?.kind !== 'read') throw new Error(`Missing read operation ${id}`);
   return found as unknown as {
     run: (conn: unknown, options: unknown, ctx: ReturnType<typeof context>) => Promise<unknown>;
   };
@@ -245,7 +245,7 @@ describe('sfd warden operations', () => {
     const conn = connection();
     sinon.stub(UserAccess.prototype as unknown as Record<string, unknown>, 'parse').resolves({
       flags: { 'target-org': targetOrg(conn), type: 'object', target: 'Account', 'api-version': undefined },
-    } as never);
+    });
 
     const command = await UserAccess.run(['--json']);
     const runtime = await operation('warden.access').run(
@@ -269,7 +269,7 @@ describe('sfd warden operations', () => {
         verify: false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const command = await UserDiff.run(['--json']);
     const runtime = await operation('warden.diff').run(conn, options, context(tmpdir()));
@@ -290,7 +290,7 @@ describe('sfd warden operations', () => {
         out: commandOut,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const command = await UserSnapshot.run(['--json']);
     const runtime = await operation('warden.snapshot').run(
@@ -347,7 +347,7 @@ describe('sfd warden operations', () => {
           out: join(commandCwd, out),
           'api-version': undefined,
         },
-      } as never);
+      });
       await UserSnapshot.run(['--json']);
       parse.restore();
 
@@ -367,7 +367,7 @@ describe('sfd warden operations', () => {
     writeFileSync(input, JSON.stringify({ personas: {} }));
     sinon.stub(PersonaDiffCommand.prototype as unknown as Record<string, unknown>, 'parse').resolves({
       flags: { 'target-org': targetOrg(conn), input, 'api-version': undefined },
-    } as never);
+    });
 
     const command = await PersonaDiffCommand.run(['--json']);
     const runtime = await operation('warden.persona-diff').run(conn, { input }, context(directory, true));
@@ -380,7 +380,7 @@ describe('sfd warden operations', () => {
     const output = join(mkdtempSync(join(tmpdir(), 'warden-sfd-persona-export-')), 'personas.json');
     sinon.stub(PersonaExport.prototype as unknown as Record<string, unknown>, 'parse').resolves({
       flags: { 'target-org': targetOrg(conn), output, 'api-version': undefined },
-    } as never);
+    });
 
     const command = await PersonaExport.run(['--json']);
     const runtime = await operation('warden.persona-export').run(conn, { output }, context(tmpdir(), true));
@@ -402,7 +402,7 @@ describe('sfd warden operations', () => {
       const conn = connection();
       const parse = sinon.stub(UserAccess.prototype as unknown as Record<string, unknown>, 'parse').resolves({
         flags: { 'target-org': targetOrg(conn), ...options, 'api-version': undefined },
-      } as never);
+      });
       const commandError = await rejected(() => UserAccess.run(['--json']));
       parse.restore();
       const runtimeError = await rejected(() => operation('warden.access').run(conn, options, context(tmpdir())));

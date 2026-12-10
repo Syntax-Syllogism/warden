@@ -205,7 +205,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff(['--json']);
     expect(runSpy.calledOnce).to.equal(true);
@@ -252,7 +252,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff([]);
     expect(result.summary.wouldCreate).to.equal(1);
@@ -292,7 +292,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff([]);
     expect(result.users[0].errors[0]).to.equal('errorUnknownPersona');
@@ -407,7 +407,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserDiff.run(['--json']);
     expect(result).to.deep.equal([{ key: 'A004', conformant: false, violations: ['user not found'] }]);
@@ -477,7 +477,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserDiff.run(['--json']);
     expect(result).to.deep.equal([{ key: 'A005', conformant: true, violations: [] }]);
@@ -495,7 +495,7 @@ describe('warden user diff command', () => {
         verify: true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserDiff.run([]);
@@ -516,7 +516,7 @@ describe('warden user diff command', () => {
         verify: false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserDiff.run([]);
@@ -553,7 +553,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await runDiff([]);
@@ -595,7 +595,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff([]);
 
@@ -628,7 +628,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserDiff.run(['--json']);
 
@@ -650,7 +650,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserDiff.run(['--json']);
@@ -675,7 +675,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserDiff.run([]);
@@ -754,7 +754,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff(['--json']);
     expect(result.summary.changed).to.equal(0);
@@ -790,7 +790,7 @@ describe('warden user diff command', () => {
         'fail-on-drift': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff(['--json']);
     expect(result.users[0].status).to.equal('failed');
@@ -860,7 +860,7 @@ describe('warden user diff command', () => {
         output: 'csv',
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await runDiff([]);
     const firstCsv = sfCommandStubs.log.firstCall.args[0] as string;
@@ -1060,7 +1060,7 @@ describe('warden user diff command', () => {
         verbose: true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserDiff.run(['--json']);
@@ -1081,7 +1081,7 @@ describe('warden user diff command', () => {
         verbose: true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserDiff.run(['--json']);

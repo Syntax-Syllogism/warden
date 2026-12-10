@@ -1,3 +1,5 @@
+/* eslint-disable camelcase */
+import { ASSIGNMENT_STATUS, GRANT_TYPES, ITEM_STATUS, RUN_MODE } from './orgPicklists.js';
 import { WARDEN_ITEM_OBJECT, WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgWrites.js';
 import {
   COMPONENT_PERSONA_FIELD,
@@ -43,7 +45,6 @@ export const CLI_CONTRACT_USAGE: Record<string, string[]> = {
     'wdn_Planned_Count__c',
     'wdn_Applied_Count__c',
     'wdn_Error_Count__c',
-    'wdn_Unmanaged_Count__c',
     'wdn_Source_System__c',
     'wdn_Cli_Version__c',
     'wdn_Invoking_User__c',
@@ -61,4 +62,13 @@ export const CLI_CONTRACT_USAGE: Record<string, string[]> = {
     'wdn_Detail__c',
     'wdn_Error__c',
   ],
+};
+
+/** Package picklist values written or used in filters by the CLI. */
+export const CLI_PICKLIST_USAGE: Record<string, Record<string, readonly string[]>> = {
+  [WARDEN_RUN_OBJECT]: { wdn_Mode__c: Object.values(RUN_MODE) },
+  [PERSONA_ASSIGNMENT_OBJECT]: { [PERSONA_ASSIGNMENT_STATUS_FIELD]: Object.values(ASSIGNMENT_STATUS) },
+  [WARDEN_LEDGER_OBJECT]: { wdn_Type__c: GRANT_TYPES },
+  [PERSONA_COMPONENT_OBJECT]: { [COMPONENT_TYPE_FIELD]: GRANT_TYPES },
+  [WARDEN_ITEM_OBJECT]: { wdn_Status__c: Object.values(ITEM_STATUS) },
 };

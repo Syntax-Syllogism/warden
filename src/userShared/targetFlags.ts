@@ -121,6 +121,7 @@ const formatInteractiveValue = (value: unknown): string => {
     return username ?? '(none)';
   }
   if (Array.isArray(value)) return value.join(', ');
+  // eslint-disable-next-line @typescript-eslint/no-base-to-string -- Preserve string coercion for flags with custom value types.
   return String(value);
 };
 

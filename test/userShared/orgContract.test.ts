@@ -2,10 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'chai';
-import { CLI_CONTRACT_USAGE } from '../../src/userShared/orgContract.js';
+import { CLI_CONTRACT_USAGE, CLI_PICKLIST_USAGE } from '../../src/userShared/orgContract.js';
 
 type ContractObject = {
-  fields: Record<string, { referenceTo?: string }>;
+  fields: Record<string, { referenceTo?: string; values?: string[] }>;
   childRelationships: Record<string, string>;
 };
 
@@ -45,6 +45,15 @@ describe('warden-base contract', () => {
       const object = contract.objects[name];
       expect(object, name).to.exist;
       expect(membersOf(object), name).to.include.members(members);
+    }
+  });
+
+  it('uses only picklist values the pinned contract defines', () => {
+    for (const [object, fields] of Object.entries(CLI_PICKLIST_USAGE)) {
+      for (const [field, values] of Object.entries(fields)) {
+        const pinnedValues = contract.objects[object]?.fields[field]?.values;
+        expect(pinnedValues, `${object}.${field}`).to.include.members(values);
+      }
     }
   });
 

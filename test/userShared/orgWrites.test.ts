@@ -1,6 +1,8 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { provision, type ProvisionPlan } from '@syntax-syllogism/warden-core';
+import { applyProvisionWithAudit } from '../../src/userShared/provisionLedger.js';
 import {
   bestEffortOrgWrite,
   buildLedgerRows,
@@ -128,7 +130,7 @@ describe('connected org writes', () => {
       'ledger revocation'
     );
 
-    expect(warnings).to.deep.equal(['Warden org ledger revocation batch 1 returned 1 failed record(s).']);
+    expect(warnings).to.deep.equal(['Warden org ledger revocation batch 1/1 returned 1 failed record(s).']);
   });
 
   it('builds provenance from injected environment and git values', () => {
@@ -225,6 +227,44 @@ describe('connected org writes', () => {
 
     expect(serializeCaptureState(applied.state)).to.deep.equal(serializeCaptureState(planned.state));
     expect(applied.state.grants).to.deep.equal([]);
+  });
+
+  it('preserves unknown group IDs across capture hand-off and warns once for the ledger write', async () => {
+    const ledgerCreate = sinon.stub().resolves([{ success: true }, { success: true }]);
+    const connection = {
+      describe: sinon.stub().resolves({ fields: [] }),
+      query: sinon.stub(),
+      sobject: sinon.stub().returns({
+        create: sinon.stub().resolves([{ success: true }, { success: true }, { success: false }]),
+      }),
+    };
+    connection.sobject.withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate });
+    const planned = captureProvisioningWrites(connection as never);
+    planned.state.unknownGroupTypeIds.add('00G-first');
+    const capture = captureProvisioningWrites(connection as never, serializeCaptureState(planned.state));
+    expect([...capture.state.unknownGroupTypeIds]).to.deep.equal(['00G-first']);
+
+    sinon.stub(provision, 'apply').callsFake(async (conn) => {
+      await conn.sobject('GroupMember').create([
+        { UserOrGroupId: '005-user', GroupId: '00G-first' },
+        { UserOrGroupId: '005-user', GroupId: '00G-second' },
+        { UserOrGroupId: '005-user', GroupId: '00G-failed' },
+      ]);
+      return { summary: { total: 0, created: 0, updated: 0, failed: 0, warnings: 0 }, users: [] };
+    });
+
+    const warnings: string[] = [];
+    await applyProvisionWithAudit(
+      connection as never,
+      { plans: [], validationResults: [], warnings: [] } as unknown as ProvisionPlan,
+      { capture, warn: (message) => warnings.push(message), getMessage: (key) => key }
+    );
+
+    expect([...capture.state.unknownGroupTypeIds]).to.deep.equal(['00G-first', '00G-second']);
+    expect(ledgerCreate.calledOnce).to.equal(true);
+    expect(warnings).to.deep.equal([
+      'Warden could not determine the group type for 2 GroupMember grant(s); recorded as Public Group. Queue grants may be mislabelled.',
+    ]);
   });
 
   it('emits one ledger row per contributing persona for a duplicated grant', () => {

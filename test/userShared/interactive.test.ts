@@ -85,7 +85,7 @@ const installInteractiveParse = (
     metadata: {
       flags: Object.fromEntries(defaultedFlags.map((flag) => [flag, { setFromDefault: true }])),
     },
-  } as never);
+  });
   sinon.stub(command.prototype as Record<string, unknown>, 'jsonEnabled').returns(false);
 };
 
@@ -156,7 +156,7 @@ describe('interactive command support', () => {
       for (const command of commands) {
         sinon.stub(command.prototype as unknown as Record<string, unknown>, 'parse').resolves({
           flags: { interactive: true, output: 'human', 'output-file': undefined },
-        } as never);
+        });
         sinon.stub(command.prototype as unknown as Record<string, unknown>, 'jsonEnabled').returns(false);
         const run = (command as unknown as { run: (argv: string[]) => Promise<unknown> }).run.bind(command);
         // eslint-disable-next-line no-await-in-loop
@@ -178,7 +178,7 @@ describe('interactive command support', () => {
   });
 
   it('keeps prompt choices aligned with command flag domains', async () => {
-    const select = sinon.stub(promptRuntime, 'select').resolves('field' as never);
+    const select = sinon.stub(promptRuntime, 'select').resolves('field');
     await promptAccessType();
     expect(choiceValues(select.firstCall.args[0].choices)).to.deep.equal([
       'field',
@@ -207,7 +207,7 @@ describe('interactive command support', () => {
   });
 
   it('infers known input formats and prompts only for unrecognized paths', async () => {
-    const select = sinon.stub(promptRuntime, 'select').resolves('csv' as never);
+    const select = sinon.stub(promptRuntime, 'select').resolves('csv');
 
     expect(await promptInputFormatForPath('users.json')).to.equal('json');
     expect(await promptInputFormatForPath('users.tsv')).to.equal('csv');
@@ -292,13 +292,13 @@ describe('interactive command support', () => {
 
   it('rejects malformed and retired prompted API versions', async () => {
     const input = sinon.stub(promptRuntime, 'input');
-    input.resolves('not-a-version' as never);
+    input.resolves('not-a-version');
     await promptOptionalApiVersion().then(
       () => expect.fail('Expected a malformed API version to be rejected.'),
       (error: Error) => expect(error.message).to.contain('not-a-version is not a valid API version')
     );
 
-    input.resolves('20.0' as never);
+    input.resolves('20.0');
     await promptOptionalApiVersion().then(
       () => expect.fail('Expected a retired API version to be rejected.'),
       (error: Error) => expect(error.message).to.equal('The API version must be greater than 21.')
@@ -316,18 +316,18 @@ describe('interactive command support', () => {
 
   it('rejects a prompted path that exists but is not a file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'warden-interactive-not-a-file-'));
-    const input = sinon.stub(promptRuntime, 'input').resolves(dir as never);
+    const input = sinon.stub(promptRuntime, 'input').resolves(dir);
     await promptExistingFile('Users definition file').then(
       () => expect.fail('Expected a directory to be rejected.'),
       (error: Error) => expect(error.message).to.equal(`${dir} exists but is not a file`)
     );
-    input.resolves(dir as never);
+    input.resolves(dir);
     await promptOptionalExistingFile('Personas definition file').then(
       () => expect.fail('Expected a directory to be rejected.'),
       (error: Error) => expect(error.message).to.equal(`${dir} exists but is not a file`)
     );
 
-    input.resolves('' as never);
+    input.resolves('');
     expect(await promptOptionalExistingFile('Personas definition file')).to.equal(undefined);
   });
 
@@ -473,7 +473,7 @@ describe('interactive command support', () => {
     const select = sinon.stub(promptRuntime, 'select');
     select.callsFake((async (config: { message: string }) =>
       config.message === 'Access target type' ? 'field' : 'human') as never);
-    sinon.stub(promptRuntime, 'input').resolves('' as never);
+    sinon.stub(promptRuntime, 'input').resolves('');
     const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
     try {
@@ -1112,8 +1112,8 @@ describe('interactive command support', () => {
         if (config.message === 'Diff mode') return 'users' as never;
         return 'human' as never;
       }) as never);
-      sinon.stub(promptRuntime, 'input').resolves('' as never);
-      sinon.stub(promptRuntime, 'confirm').resolves(false as never);
+      sinon.stub(promptRuntime, 'input').resolves('');
+      sinon.stub(promptRuntime, 'confirm').resolves(false);
       sinon.stub(promptRuntime, 'checkbox').resolves([] as never);
     };
     installPromptStubs();
@@ -1731,7 +1731,7 @@ describe('interactive command support', () => {
         if (config.message in answers) return answers[config.message] as never;
         return (config.message === 'CSV list delimiter' ? ';' : '') as never;
       }) as never);
-      sinon.stub(promptRuntime, 'confirm').resolves(false as never);
+      sinon.stub(promptRuntime, 'confirm').resolves(false);
       sinon.stub(promptRuntime, 'checkbox').resolves([] as never);
     };
 

@@ -38,6 +38,7 @@ export default class UserRestore extends WardenCommand<LifecycleResult> {
   public static readonly examples = messages.getMessages('examples');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     snapshot: Flags.file({ exists: true, summary: messages.getMessage('flags.snapshot.summary') }),
     ...outputFlags,

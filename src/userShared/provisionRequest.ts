@@ -2,6 +2,7 @@ import {
   DefinitionError,
   describeUserFields,
   detectInputFormat,
+  parsePersonaDefinitions,
   parseUsersDefinition,
   provision,
   provisionOptionsSchema,
@@ -13,7 +14,7 @@ import {
   type ProvisionResult,
   type UseCaseContext,
 } from '@syntax-syllogism/warden-core';
-import { PERSONA_OBJECT, personaPackageDetected, readOrgPersonas } from './personas.js';
+import { PERSONA_OBJECT, personaPackageDetected, readOrgPersonas, type PersonaDocument } from './personas.js';
 import { applyProvisionWithLegacyOutput } from './useCaseOptions.js';
 
 type ProvisionDefinitions = Awaited<ReturnType<typeof readProvisionDefinitions>>;
@@ -34,7 +35,7 @@ export type ProvisionRequestInput = {
 export type PlannedProvisionRequest = {
   core: ProvisionPlan;
   definitions: ProvisionDefinitions;
-  personasDoc: ProvisionDefinitions['personasDoc'];
+  personasDoc: PersonaDocument;
   personaSourceLabel: string;
 };
 
@@ -52,7 +53,10 @@ const assertPersonasDefined = (
   const identity = ['FederationIdentifier', 'Username', 'Email']
     .map((field) => user[Object.keys(user).find((key) => key.toLowerCase() === field.toLowerCase()) ?? ''])
     .find((value) => typeof value === 'string' && value.length > 0);
-  throw new DefinitionError('errorPersonasWithoutDefinition', personasWithoutDefinition(String(identity ?? index + 1)));
+  throw new DefinitionError(
+    'errorPersonasWithoutDefinition',
+    personasWithoutDefinition(typeof identity === 'string' ? identity : String(index + 1))
+  );
 };
 
 export const planProvisionRequest = async (
@@ -73,6 +77,7 @@ export const planProvisionRequest = async (
     input.personaSource ?? (input.personasDef ? 'file' : (await personaPackageDetected(conn)) ? 'org' : 'file');
   const orgPersonas = personaSource === 'org' ? await readOrgPersonas(conn) : undefined;
   let definitions: ProvisionDefinitions;
+  let personasDoc: PersonaDocument;
   try {
     definitions = await readProvisionDefinitions(
       input.usersDef,
@@ -85,6 +90,7 @@ export const planProvisionRequest = async (
       },
       options.invalidDefinition
     );
+    personasDoc = orgPersonas?.document ?? parsePersonaDefinitions(definitions.personasDoc);
   } catch (error) {
     return options.invalidPersonaDefinition(error, input.personasDef);
   }
@@ -96,7 +102,7 @@ export const planProvisionRequest = async (
     conn,
     provisionOptionsSchema.parse({
       usersDoc,
-      personasDoc: orgPersonas?.document ?? definitions.personasDoc,
+      personasDoc,
       personasSupplied: personaSource === 'org' ? true : definitions.personasSupplied,
       relatedDoc: definitions.relatedDoc,
       csvListDelimiter: input.csvListDelimiter,
@@ -112,7 +118,7 @@ export const planProvisionRequest = async (
       : `file${input.personasDef ? ` (${input.personasDef})` : ' (no --personas-def)'}${
           input.personaSource ? '' : ' [default]'
         }`;
-  return { core, definitions, personasDoc: orgPersonas?.document ?? definitions.personasDoc, personaSourceLabel };
+  return { core, definitions, personasDoc, personaSourceLabel };
 };
 
 export const applyProvisionRequest = (

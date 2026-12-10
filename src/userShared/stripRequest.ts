@@ -10,12 +10,20 @@ import {
   strip,
   stripOptionsSchema,
   writeSnapshotFile,
-  type InputFormat,
   type LedgerTargetProvenance,
   type LifecycleResult,
+  type StripOptions,
   type UseCaseContext,
 } from '@syntax-syllogism/warden-core';
-import { readHeldPersonas, readOrgPersonas, personaPackageDetected, type HeldPersonaAssignment } from './personas.js';
+import { ASSIGNMENT_STATUS, RUN_MODE } from './orgPicklists.js';
+import {
+  PERSONA_ASSIGNMENT_OBJECT,
+  PERSONA_ASSIGNMENT_STATUS_FIELD,
+  personaPackageDetected,
+  readHeldPersonas,
+  readOrgPersonas,
+  type HeldPersonaAssignment,
+} from './personas.js';
 import {
   describeObjectFields,
   readLedgerProvenance,
@@ -23,9 +31,9 @@ import {
   updateBatch,
   WARDEN_LEDGER_OBJECT,
   WARDEN_RUN_OBJECT,
+  WARDEN_SOURCE_SYSTEM,
   type LedgerProvenance,
 } from './orgWrites.js';
-import { PERSONA_ASSIGNMENT_OBJECT, PERSONA_ASSIGNMENT_STATUS_FIELD } from './personas.js';
 import { validateUserTarget } from './useCaseOptions.js';
 import { requireExactlyOne } from './targetFlags.js';
 
@@ -65,6 +73,7 @@ export type PlannedStripRequest = {
   heldAssignments: HeldPersonaAssignment[];
   ledgerProvenance?: LedgerProvenance[];
   removedPersonasByUser: Record<string, string[]>;
+  orgPersonaSelection?: Pick<StripRequestInput, 'personas' | 'allPersonas'>;
 };
 
 const heldPersonasForTarget = (usersDoc: { users?: unknown }, target: StripTarget): string[] => {
@@ -102,7 +111,7 @@ const selectedFilePersonasByUser = async (
   input: StripRequestInput
 ): Promise<Map<string, Set<string>>> => {
   if (!input.usersDef) return new Map();
-  const inputFormat = detectInputFormat(input.usersDef, input.inputFormat as InputFormat | undefined);
+  const inputFormat = detectInputFormat(input.usersDef, input.inputFormat);
   const definitions = await readProvisionDefinitions(input.usersDef, input.personasDef, {
     ...(inputFormat === 'csv'
       ? { inputFormat, fieldMap: await describeUserFields(conn), csvListDelimiter: input.csvListDelimiter }
@@ -110,7 +119,7 @@ const selectedFilePersonasByUser = async (
   });
   const selected = new Map<string, Set<string>>();
   for (const state of states) {
-    const held = heldPersonasForTarget(definitions.usersDoc, state.target as StripTarget);
+    const held = heldPersonasForTarget(definitions.usersDoc, state.target);
     const removed = input.allPersonas ? held : held.filter((persona) => input.personas.includes(persona));
     if (removed.length > 0) selected.set(state.target.Id, new Set(removed));
   }
@@ -120,133 +129,200 @@ const selectedFilePersonasByUser = async (
 const jsonPersonas = (selected: ReadonlyMap<string, ReadonlySet<string>>): Record<string, string[]> =>
   Object.fromEntries([...selected].map(([userId, personas]) => [userId, [...personas]]));
 
-// The call ordering intentionally mirrors the legacy command's target and persona resolution passes.
-// eslint-disable-next-line complexity
-export const planStripRequest = async (
+const buildBaseOptions = (input: StripRequestInput): Partial<StripOptions> => ({
+  user: input.user,
+  usersPath: input.usersDef,
+  externalId: input.externalId,
+  inputFormat: input.inputFormat,
+  csvListDelimiter: input.csvListDelimiter,
+  noFreeze: input.noFreeze,
+  noDeactivate: input.noDeactivate,
+  keepPermsets: input.keepPermsets,
+  keepPermsetGroups: input.keepPermsetGroups,
+  keepPublicGroups: input.keepPublicGroups,
+  keepQueues: input.keepQueues,
+  keepLicenses: input.keepLicenses,
+});
+
+const buildPersonaOptions = (
+  input: StripRequestInput
+): Pick<StripRequestInput, 'personas' | 'allPersonas' | 'freeze' | 'deactivate'> => ({
+  personas: input.personas,
+  allPersonas: input.allPersonas,
+  freeze: input.freeze,
+  deactivate: input.deactivate,
+});
+
+const selectTargets = async (
+  conn: Connection,
+  options: Partial<StripOptions>,
+  ctx?: UseCaseContext
+): Promise<StripPlan['states']> => (await strip.plan(conn, stripOptionsSchema.parse(options), ctx)).states;
+
+const stripTargetIds = (states: StripPlan['states']): string[] => states.map(({ target }) => target.Id);
+
+const resolveOrgPersonaOptions = async (
   conn: Connection,
   input: StripRequestInput,
-  hooks: StripRequestHooks
-): Promise<PlannedStripRequest> => {
-  const personaMode = input.personas.length > 0 || input.allPersonas;
-  if (!personaMode || input.personaSource !== 'file') requireExactlyOne(input, ['user', 'usersDef']);
-  await validateUserTarget(conn, input.user, hooks.invalidUserMatchField);
-  const baseOptions = {
-    user: input.user,
-    usersPath: input.usersDef,
-    externalId: input.externalId,
-    inputFormat: input.inputFormat,
-    csvListDelimiter: input.csvListDelimiter,
-    noFreeze: input.noFreeze,
-    noDeactivate: input.noDeactivate,
-    keepPermsets: input.keepPermsets,
-    keepPermsetGroups: input.keepPermsetGroups,
-    keepPublicGroups: input.keepPublicGroups,
-    keepQueues: input.keepQueues,
-    keepLicenses: input.keepLicenses,
-  };
-  let ledgerProvenance: LedgerProvenance[] | undefined;
-  let heldAssignments: HeldPersonaAssignment[] = [];
-  let ledgerTargets: LedgerTargetProvenance[] | undefined;
-  let selectedStates: StripPlan['states'] | undefined;
-  let options: Record<string, unknown> = {
-    ...baseOptions,
-    personas: input.personas,
-    allPersonas: input.allPersonas,
-    personasPath: input.personasDef,
-    personaSource: input.personaSource,
-    freeze: input.freeze,
-    deactivate: input.deactivate,
-  };
-  if (personaMode && input.personaSource === 'org') {
-    if (!(await personaPackageDetected(conn))) {
-      throw new Error('--persona-source org requires the Warden package with persona objects installed.');
-    }
-    const selection = await strip.plan(conn, stripOptionsSchema.parse(baseOptions), hooks.ctx);
-    selectedStates = selection.states;
-    const targets = selection.states.map((state) => state.target);
-    const [orgPersonas, assignments] = await Promise.all([
-      readOrgPersonas(conn, true),
-      readHeldPersonas(
-        conn,
-        targets.map((target) => target.Id)
-      ),
-    ]);
-    heldAssignments = assignments;
-    const heldByUser = new Map<string, string[]>();
-    for (const assignment of assignments) {
-      const held = heldByUser.get(assignment.userId) ?? [];
-      held.push(assignment.persona);
-      heldByUser.set(assignment.userId, held);
-    }
-    options = {
-      ...baseOptions,
+  states: StripPlan['states']
+): Promise<{ options: Partial<StripOptions>; heldAssignments: HeldPersonaAssignment[] }> => {
+  const [orgPersonas, heldAssignments] = await Promise.all([
+    readOrgPersonas(conn, true),
+    readHeldPersonas(conn, stripTargetIds(states)),
+  ]);
+  const heldByUser = new Map<string, string[]>();
+  for (const assignment of heldAssignments) {
+    const held = heldByUser.get(assignment.userId) ?? [];
+    held.push(assignment.persona);
+    heldByUser.set(assignment.userId, held);
+  }
+  return {
+    heldAssignments,
+    options: {
+      ...buildPersonaOptions(input),
       usersDoc: {
-        users: targets.map((target) => ({
+        users: states.map(({ target }) => ({
           match: target.field,
           [target.field]: target.value,
           personas: heldByUser.get(target.Id) ?? [],
         })),
       },
       personasDoc: orgPersonas.document,
-      personas: input.personas,
-      allPersonas: input.allPersonas,
       personaSource: 'file',
-      freeze: input.freeze,
-      deactivate: input.deactivate,
-    };
-  }
-  if (personaMode) {
-    const ledgerFields = await describeObjectFields(conn, WARDEN_LEDGER_OBJECT);
-    if (!selectedStates)
-      selectedStates = (await strip.plan(conn, stripOptionsSchema.parse(baseOptions), hooks.ctx)).states;
-    const targetIds = selectedStates.map((state) => state.target.Id);
-    if (input.personaSource === 'file' && (await personaPackageDetected(conn))) {
-      try {
-        heldAssignments = await readHeldPersonas(conn, targetIds);
-      } catch (error) {
-        hooks.warn(
-          `Could not read Warden persona assignments: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-    }
-    if (ledgerFields) {
-      try {
-        ledgerProvenance = await readLedgerProvenance(
-          conn,
-          input.personaSource === 'org'
-            ? [...new Set(heldAssignments.map((assignment) => assignment.userId))]
-            : targetIds,
-          ledgerFields
-        );
-        if (ledgerFields.has('wdn_Persona__c')) {
-          ledgerTargets = ledgerProvenance.flatMap(({ userId, targetId, persona }) =>
-            persona === undefined ? [] : [{ userId, targetId, persona }]
-          );
-        }
-      } catch (error) {
-        hooks.warn(
-          `Could not read Warden ledger provenance: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-    }
-  }
-  const core = await strip.plan(conn, { ...stripOptionsSchema.parse(options), ledgerTargets }, hooks.ctx);
-  const removed = !personaMode
-    ? new Map<string, Set<string>>()
-    : input.personaSource === 'org'
-    ? selectedPersonasByUser(heldAssignments, input.personas, input.allPersonas)
-    : await selectedFilePersonasByUser(conn, core.states, input);
-  return { core, personaMode, heldAssignments, ledgerProvenance, removedPersonasByUser: jsonPersonas(removed) };
+    },
+  };
 };
 
-const writePersonaRevocations = async (
+const readHeldAssignments = async (
   conn: Connection,
-  output: LifecycleResult,
-  assignments: HeldPersonaAssignment[],
-  ledger: LedgerProvenance[],
-  removedPersonasByUser: Record<string, string[]>,
-  warn: (message: string) => void
-): Promise<void> => {
+  targetIds: string[],
+  warn: StripRequestHooks['warn'],
+  fallback?: HeldPersonaAssignment[]
+): Promise<HeldPersonaAssignment[]> => {
+  try {
+    return await readHeldPersonas(conn, targetIds);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    warn(
+      `Could not read Warden persona assignments: ${reason}${
+        fallback ? '. Using assignments from the strip plan.' : ''
+      }`
+    );
+    return fallback ?? [];
+  }
+};
+
+const resolveLedgerProvenance = async (
+  conn: Connection,
+  ledgerFields: ReadonlySet<string> | undefined,
+  userIds: string[],
+  warn: StripRequestHooks['warn']
+): Promise<{ ledgerProvenance?: LedgerProvenance[]; ledgerTargets?: LedgerTargetProvenance[] }> => {
+  if (!ledgerFields) return {};
+  try {
+    const ledgerProvenance = await readLedgerProvenance(conn, userIds, ledgerFields);
+    const ledgerTargets = ledgerFields.has('wdn_Persona__c')
+      ? ledgerProvenance.flatMap(({ userId, targetId, persona }) =>
+          persona === undefined ? [] : [{ userId, targetId, persona }]
+        )
+      : undefined;
+    return { ledgerProvenance, ledgerTargets };
+  } catch (error) {
+    warn(`Could not read Warden ledger provenance: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+};
+
+const resolvePersonaPlanning = async (
+  conn: Connection,
+  input: StripRequestInput,
+  baseOptions: Partial<StripOptions>,
+  hooks: StripRequestHooks
+): Promise<{
+  options?: Partial<StripOptions>;
+  heldAssignments: HeldPersonaAssignment[];
+  ledgerProvenance?: LedgerProvenance[];
+  ledgerTargets?: LedgerTargetProvenance[];
+}> => {
+  if (input.personaSource === 'org') {
+    if (!(await personaPackageDetected(conn))) {
+      throw new Error('--persona-source org requires the Warden package with persona objects installed.');
+    }
+    const states = await selectTargets(conn, baseOptions, hooks.ctx);
+    const { options, heldAssignments } = await resolveOrgPersonaOptions(conn, input, states);
+    const ledgerFields = await describeObjectFields(conn, WARDEN_LEDGER_OBJECT);
+    const ledgerUserIds = [...new Set(heldAssignments.map(({ userId }) => userId))];
+    const ledger = await resolveLedgerProvenance(conn, ledgerFields, ledgerUserIds, hooks.warn);
+    return { options, heldAssignments, ...ledger };
+  }
+
+  const ledgerFields = await describeObjectFields(conn, WARDEN_LEDGER_OBJECT);
+  const states = await selectTargets(conn, baseOptions, hooks.ctx);
+  const targetIds = stripTargetIds(states);
+  const heldAssignments = (await personaPackageDetected(conn))
+    ? await readHeldAssignments(conn, targetIds, hooks.warn)
+    : [];
+  const ledger = await resolveLedgerProvenance(conn, ledgerFields, targetIds, hooks.warn);
+  return { heldAssignments, ...ledger };
+};
+
+const resolveRemovedPersonas = async (
+  conn: Connection,
+  input: StripRequestInput,
+  states: StripPlan['states'],
+  heldAssignments: HeldPersonaAssignment[]
+): Promise<Map<string, Set<string>>> =>
+  input.personaSource === 'org'
+    ? selectedPersonasByUser(heldAssignments, input.personas, input.allPersonas)
+    : selectedFilePersonasByUser(conn, states, input);
+
+/** Validate targets, resolve persona and ledger inputs, then plan strip and record the selected removals. */
+export async function planStripRequest(
+  conn: Connection,
+  input: StripRequestInput,
+  hooks: StripRequestHooks
+): Promise<PlannedStripRequest> {
+  const personaMode = input.personas.length > 0 || input.allPersonas;
+  if (!personaMode || input.personaSource !== 'file') requireExactlyOne(input, ['user', 'usersDef']);
+  await validateUserTarget(conn, input.user, hooks.invalidUserMatchField);
+
+  const baseOptions = buildBaseOptions(input);
+  const persona = personaMode ? await resolvePersonaPlanning(conn, input, baseOptions, hooks) : undefined;
+  const options = persona?.options ?? {
+    ...buildPersonaOptions(input),
+    personasPath: input.personasDef,
+    personaSource: input.personaSource,
+  };
+  const core = await strip.plan(
+    conn,
+    { ...stripOptionsSchema.parse({ ...baseOptions, ...options }), ledgerTargets: persona?.ledgerTargets },
+    hooks.ctx
+  );
+  const heldAssignments = persona?.heldAssignments ?? [];
+  const removedPersonasByUser = personaMode
+    ? jsonPersonas(await resolveRemovedPersonas(conn, input, core.states, heldAssignments))
+    : {};
+  return {
+    core,
+    personaMode,
+    heldAssignments,
+    ledgerProvenance: persona?.ledgerProvenance,
+    removedPersonasByUser,
+    ...(personaMode && input.personaSource === 'org'
+      ? { orgPersonaSelection: { personas: [...input.personas], allPersonas: input.allPersonas } }
+      : {}),
+  };
+}
+
+type RevocationContext = {
+  assignmentsAvailable: boolean;
+  ledgerFields?: ReadonlySet<string>;
+  runFields?: ReadonlySet<string>;
+  revokedBy?: string;
+  now: string;
+};
+
+const loadRevocationContext = async (conn: Connection, warn: StripRequestHooks['warn']): Promise<RevocationContext> => {
   const [assignmentFields, ledgerFields, runFields] = await Promise.all([
     describeObjectFields(conn, PERSONA_ASSIGNMENT_OBJECT),
     describeObjectFields(conn, WARDEN_LEDGER_OBJECT),
@@ -260,13 +336,6 @@ const writePersonaRevocations = async (
   );
   if (!assignmentsAvailable)
     warn('Warden persona revocation fields are unavailable; skipped persona-assignment revocation bookkeeping.');
-  const successfulUserIds = new Set(
-    output.users.filter((user) => user.status !== 'failed').flatMap((user) => (user.id ? [user.id] : []))
-  );
-  const removedAssignments = assignments.filter(
-    (assignment) =>
-      successfulUserIds.has(assignment.userId) && removedPersonasByUser[assignment.userId]?.includes(assignment.persona)
-  );
   let identity: { user_id?: string } | undefined;
   try {
     identity = await (conn as unknown as { identity?: () => Promise<{ user_id?: string }> }).identity?.();
@@ -278,28 +347,68 @@ const writePersonaRevocations = async (
     );
   }
   const now = new Date().toISOString();
+  return { assignmentsAvailable, ledgerFields, runFields, revokedBy: identity?.user_id, now };
+};
+
+const saveRevocationRun = async (
+  conn: Connection,
+  runFields?: ReadonlySet<string>
+): Promise<{ runId?: string; saveError?: string }> => {
   // Report a failed Revoke run once, with the consequence for the ledger.
+  let saveError: string | undefined;
   const runId =
     runFields?.has('wdn_Mode__c') && runFields.has('wdn_Source_System__c')
-      ? await saveRun(conn, { wdn_Mode__c: 'Revoke', wdn_Source_System__c: 'Warden CLI' }, () => {})
+      ? await saveRun(conn, { wdn_Mode__c: RUN_MODE.Revoke, wdn_Source_System__c: WARDEN_SOURCE_SYSTEM }, (message) => {
+          saveError = message;
+        })
       : undefined;
-  if (assignmentsAvailable) {
-    await updateBatch(
-      conn,
-      PERSONA_ASSIGNMENT_OBJECT,
-      removedAssignments.map((assignment) => ({
-        Id: assignment.id,
-        [PERSONA_ASSIGNMENT_STATUS_FIELD]: 'Revoked',
-        wdn_Revoked_On__c: now,
-        ...(identity?.user_id ? { wdn_Revoked_By__c: identity.user_id } : {}),
-      })),
-      warn,
-      'persona assignment revocation'
-    );
-  }
+  return { runId, saveError };
+};
+
+const revokePersonaAssignments = async (
+  conn: Connection,
+  { assignmentsAvailable, revokedBy, now }: RevocationContext,
+  assignments: HeldPersonaAssignment[],
+  output: LifecycleResult,
+  removedPersonasByUser: Record<string, string[]>,
+  warn: StripRequestHooks['warn']
+): Promise<void> => {
+  if (!assignmentsAvailable) return;
+  const successfulUserIds = new Set(
+    output.users.filter((user) => user.status !== 'failed').flatMap((user) => (user.id ? [user.id] : []))
+  );
+  const removedAssignments = assignments.filter(
+    (assignment) =>
+      successfulUserIds.has(assignment.userId) && removedPersonasByUser[assignment.userId]?.includes(assignment.persona)
+  );
+  await updateBatch(
+    conn,
+    PERSONA_ASSIGNMENT_OBJECT,
+    removedAssignments.map((assignment) => ({
+      Id: assignment.id,
+      [PERSONA_ASSIGNMENT_STATUS_FIELD]: ASSIGNMENT_STATUS.Revoked,
+      wdn_Revoked_On__c: now,
+      ...(revokedBy ? { wdn_Revoked_By__c: revokedBy } : {}),
+    })),
+    warn,
+    'persona assignment revocation'
+  );
+};
+
+const revokeLedgerRows = async (
+  conn: Connection,
+  { ledgerFields, now }: RevocationContext,
+  { runId, saveError }: Awaited<ReturnType<typeof saveRevocationRun>>,
+  ledger: LedgerProvenance[],
+  output: LifecycleResult,
+  removedPersonasByUser: Record<string, string[]>,
+  warn: StripRequestHooks['warn']
+): Promise<void> => {
   if (!runId) {
     warn(
-      'Revoke run could not be saved; skipped ledger revocation bookkeeping (the ledger guard requires wdn_Revoked_By_Run__c).'
+      `Revoke run could not be saved; skipped ledger revocation bookkeeping (the ledger guard requires wdn_Revoked_By_Run__c).${
+        saveError ? ` ${saveError}` : ''
+      }`
     );
     return;
   }
@@ -344,15 +453,28 @@ const writePersonaRevocations = async (
 export const applyStripRequest = async (
   conn: Connection,
   planned: PlannedStripRequest,
-  hooks: StripRequestHooks
+  hooks: StripRequestHooks & { refreshHeldAssignments?: boolean }
 ): Promise<LifecycleResult> => {
   const result = await strip.apply(conn, planned.core, hooks.ctx);
   if (planned.personaMode) {
-    await writePersonaRevocations(
+    const assignments = hooks.refreshHeldAssignments
+      ? await readHeldAssignments(conn, stripTargetIds(planned.core.states), hooks.warn, planned.heldAssignments)
+      : planned.heldAssignments;
+    const selection = planned.orgPersonaSelection;
+    const assignmentRemovals =
+      hooks.refreshHeldAssignments && selection
+        ? jsonPersonas(selectedPersonasByUser(assignments, selection.personas, selection.allPersonas))
+        : planned.removedPersonasByUser;
+    const context = await loadRevocationContext(conn, hooks.warn);
+    const run = await saveRevocationRun(conn, context.runFields);
+    await revokePersonaAssignments(conn, context, assignments, result, assignmentRemovals, hooks.warn);
+    // Keep plan-time provenance because ledger rows are append-only apart from their revocation fields.
+    await revokeLedgerRows(
       conn,
-      result,
-      planned.heldAssignments,
+      context,
+      run,
       planned.ledgerProvenance ?? [],
+      result,
       planned.removedPersonasByUser,
       hooks.warn
     );

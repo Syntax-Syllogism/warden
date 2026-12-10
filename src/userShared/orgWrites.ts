@@ -6,10 +6,17 @@ import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { Connection } from '@salesforce/core';
 import type { ProvisionResult } from '@syntax-syllogism/warden-core';
+import { GRANT_TYPE, GRANT_TYPES, ITEM_STATUS } from './orgPicklists.js';
+import type { PersonaDocument } from './personas.js';
+import { asArray, bestEffortOrgWrite, saveBatches, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
+import type { JsonRecord, SaveResult } from './sobjectBatch.js';
+
+export { bestEffortOrgWrite } from './sobjectBatch.js';
 
 export const WARDEN_LEDGER_OBJECT = 'wdn_Provisioned_Grant__c';
 export const WARDEN_RUN_OBJECT = 'wdn_Reconciliation_Run__c';
 export const WARDEN_ITEM_OBJECT = 'wdn_Reconciliation_Item__c';
+export const WARDEN_SOURCE_SYSTEM = 'warden-cli';
 
 export type ConnectedPackage = {
   ledgerAvailable: boolean;
@@ -23,7 +30,8 @@ export type LedgerProvenance = {
   targetId: string;
 };
 
-export type GrantType = 'Permission Set' | 'Permission Set Group' | 'Public Group' | 'Queue';
+export type GrantType = (typeof GRANT_TYPES)[number];
+type GroupGrantType = typeof GRANT_TYPE.PublicGroup | typeof GRANT_TYPE.Queue;
 
 export type CapturedGrant = {
   userId: string;
@@ -56,26 +64,26 @@ export type ReconciliationItem = {
   wdn_User_Id__c: string;
   wdn_Category__c: string;
   wdn_Action__c: string;
-  wdn_Status__c: 'Planned' | 'Applied' | 'Failed' | 'Unmanaged';
+  wdn_Status__c: (typeof ITEM_STATUS)[keyof typeof ITEM_STATUS];
   wdn_Detail__c: string;
   wdn_Error__c: string;
 };
 
-type SaveResult = { success?: boolean; id?: string; errors?: unknown[] };
 type QueryResult = { records?: Array<Record<string, unknown>> };
-type JsonRecord = Record<string, unknown>;
 
 export type CaptureState = {
   grants: CapturedGrant[];
   labelsByTypeAndId: Map<string, Map<string, string>>;
   referenceIdsByType: Map<string, Map<string, string>>;
-  groupTypesById: Map<string, Extract<GrantType, 'Public Group' | 'Queue'>>;
+  groupTypesById: Map<string, GroupGrantType>;
+  unknownGroupTypeIds: Set<string>;
 };
 
 export type SerializedCaptureState = {
   labelsByTypeAndId: Array<[string, Array<[string, string]>]>;
   referenceIdsByType: Array<[string, Array<[string, string]>]>;
-  groupTypesById: Array<[string, Extract<GrantType, 'Public Group' | 'Queue'>]>;
+  groupTypesById: Array<[string, GroupGrantType]>;
+  unknownGroupTypeIds?: string[];
 };
 
 const packageVersion = (): string | undefined => {
@@ -87,8 +95,6 @@ const packageVersion = (): string | undefined => {
     return undefined;
   }
 };
-
-const asArray = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
 export const describeObject = async (connection: Connection, objectName: string): Promise<boolean> => {
   try {
@@ -115,8 +121,6 @@ export const describeObjectFields = async (
     return undefined;
   }
 };
-
-const soqlLiteral = (value: string): string => `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
 
 export const readLedgerProvenance = async (
   connection: Connection,
@@ -177,7 +181,7 @@ const rememberReference = (state: CaptureState, type: GrantType, record: JsonRec
   if (label) references.set(label, id);
   if (developerName) references.set(developerName, id);
   if (label) mapFor(state.labelsByTypeAndId, type).set(id, label);
-  if (type === 'Public Group' || type === 'Queue') state.groupTypesById.set(id, type);
+  if (type === GRANT_TYPE.PublicGroup || type === GRANT_TYPE.Queue) state.groupTypesById.set(id, type);
 };
 
 const rememberQueryRecords = (state: CaptureState, soql: string, result: QueryResult): void => {
@@ -186,21 +190,23 @@ const rememberQueryRecords = (state: CaptureState, soql: string, result: QueryRe
   if (!objectName) return;
   const type =
     objectName === 'PermissionSet'
-      ? ('Permission Set' as const)
+      ? GRANT_TYPE.PermissionSet
       : objectName === 'PermissionSetGroup'
-      ? ('Permission Set Group' as const)
-      : objectName === 'Group'
-      ? undefined
+      ? GRANT_TYPE.PermissionSetGroup
       : undefined;
   const groupTypeFromQuery = /\bType\s*=\s*'Queue'/i.test(soql)
-    ? ('Queue' as const)
+    ? GRANT_TYPE.Queue
     : /\bType\s*=\s*'Regular'/i.test(soql)
-    ? ('Public Group' as const)
+    ? GRANT_TYPE.PublicGroup
     : undefined;
   for (const record of result.records ?? []) {
     if (objectName === 'Group') {
       const groupType =
-        record.Type === 'Queue' ? 'Queue' : record.Type === 'Regular' ? 'Public Group' : groupTypeFromQuery;
+        record.Type === 'Queue'
+          ? GRANT_TYPE.Queue
+          : record.Type === 'Regular'
+          ? GRANT_TYPE.PublicGroup
+          : groupTypeFromQuery;
       if (groupType) rememberReference(state, groupType, record);
     } else if (type) {
       rememberReference(state, type, record);
@@ -224,9 +230,11 @@ const captureSuccessfulAssignments = (
     if (typeof userId !== 'string' || typeof targetId !== 'string') return;
     let type: GrantType;
     if (objectName === 'GroupMember') {
-      type = state.groupTypesById.get(targetId) ?? 'Public Group';
+      const groupType = state.groupTypesById.get(targetId);
+      if (!groupType) state.unknownGroupTypeIds.add(targetId);
+      type = groupType ?? GRANT_TYPE.PublicGroup;
     } else {
-      type = typeof record.PermissionSetGroupId === 'string' ? 'Permission Set Group' : 'Permission Set';
+      type = typeof record.PermissionSetGroupId === 'string' ? GRANT_TYPE.PermissionSetGroup : GRANT_TYPE.PermissionSet;
     }
     state.grants.push({ userId, type, targetId });
   });
@@ -253,6 +261,7 @@ export const serializeCaptureState = (state: CaptureState): SerializedCaptureSta
   labelsByTypeAndId: [...state.labelsByTypeAndId].map(([type, labels]) => [type, [...labels]]),
   referenceIdsByType: [...state.referenceIdsByType].map(([type, references]) => [type, [...references]]),
   groupTypesById: [...state.groupTypesById],
+  unknownGroupTypeIds: [...state.unknownGroupTypeIds],
 });
 
 const captureStateFrom = (seed?: SerializedCaptureState): CaptureState => ({
@@ -260,6 +269,7 @@ const captureStateFrom = (seed?: SerializedCaptureState): CaptureState => ({
   labelsByTypeAndId: new Map(seed?.labelsByTypeAndId.map(([type, labels]) => [type, new Map(labels)])),
   referenceIdsByType: new Map(seed?.referenceIdsByType.map(([type, references]) => [type, new Map(references)])),
   groupTypesById: new Map(seed?.groupTypesById),
+  unknownGroupTypeIds: new Set(seed?.unknownGroupTypeIds),
 });
 
 /** Observe core's batched assignment DML while leaving its connection contract unchanged. */
@@ -288,15 +298,13 @@ export const captureProvisioningWrites = (
   return { connection: wrapped, state };
 };
 
-export type PersonaDocument = { personas?: Record<string, JsonRecord> };
-
-const refsForType = (persona: JsonRecord, type: GrantType): string[] => {
+const refsForType = (persona: PersonaDocument['personas'][string], type: GrantType): string[] => {
   const key =
-    type === 'Permission Set'
+    type === GRANT_TYPE.PermissionSet
       ? 'permissionSets'
-      : type === 'Permission Set Group'
+      : type === GRANT_TYPE.PermissionSetGroup
       ? 'permissionSetGroups'
-      : type === 'Public Group'
+      : type === GRANT_TYPE.PublicGroup
       ? 'publicGroups'
       : 'queues';
   const refs = persona[key];
@@ -305,7 +313,7 @@ const refsForType = (persona: JsonRecord, type: GrantType): string[] => {
 
 const matchingPersonas = (
   userPersonas: string[],
-  personas: Record<string, JsonRecord> | undefined,
+  personas: PersonaDocument['personas'] | undefined,
   grant: CapturedGrant,
   referenceIdsByType: Map<string, Map<string, string>>
 ): string[] => {
@@ -318,7 +326,7 @@ const matchingPersonas = (
 
 export const buildLedgerRows = (options: {
   grants: CapturedGrant[];
-  result: ProvisionResult;
+  result?: ProvisionResult;
   personasDoc?: PersonaDocument;
   labelsByTypeAndId?: Map<string, Map<string, string>>;
   referenceIdsByType?: Map<string, Map<string, string>>;
@@ -326,7 +334,7 @@ export const buildLedgerRows = (options: {
   runId?: string;
   grantedOn?: string;
 }): LedgerRow[] => {
-  const usersById = new Map(options.result.users.filter((user) => user.id).map((user) => [user.id as string, user]));
+  const usersById = new Map(options.result?.users.filter((user) => user.id).map((user) => [user.id as string, user]));
   const rows: LedgerRow[] = [];
   for (const grant of options.grants) {
     const user = usersById.get(grant.userId);
@@ -365,9 +373,9 @@ const actionCategory = (action: string): string => {
 };
 
 const itemStatus = (status: ProvisionResult['users'][number]['status']): ReconciliationItem['wdn_Status__c'] => {
-  if (status === 'planned') return 'Planned';
-  if (status === 'failed') return 'Failed';
-  return 'Applied';
+  if (status === 'planned') return ITEM_STATUS.Planned;
+  if (status === 'failed') return ITEM_STATUS.Failed;
+  return ITEM_STATUS.Applied;
 };
 
 /** The row expansion intentionally follows renderProvisionCsv's action/error behavior. */
@@ -453,7 +461,7 @@ export const buildProvenance = (
   }
   const ciJob = env.GITHUB_JOB ?? env.GITHUB_WORKFLOW ?? (env.CI ? 'CI' : undefined);
   return {
-    sourceSystem: 'warden-cli',
+    sourceSystem: WARDEN_SOURCE_SYSTEM,
     cliVersion: options.cliVersion ?? packageVersion(),
     invokingUser,
     ciJob,
@@ -462,103 +470,42 @@ export const buildProvenance = (
   };
 };
 
-export const bestEffortOrgWrite = async <T>(
-  operation: () => Promise<T>,
-  warn: (message: string) => void,
-  label: string
-): Promise<T | undefined> => {
-  try {
-    return await operation();
-  } catch (error) {
-    warn(`Warden org ${label} write failed: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
-  }
-};
-
-export const writeBatch = async (
+export const writeBatch = (
   connection: Connection,
   objectName: string,
   records: JsonRecord[],
   warn: (message: string) => void,
   label: string
-): Promise<SaveResult[] | undefined> => {
-  if (records.length === 0) return [];
-  const collectionBatchSize = 200;
-  const batchCount = Math.ceil(records.length / collectionBatchSize);
-  const allResults: SaveResult[] = [];
-  for (let start = 0; start < records.length; start += collectionBatchSize) {
-    const batch = records.slice(start, start + collectionBatchSize);
-    const batchNumber = Math.floor(start / collectionBatchSize) + 1;
-    // Keep collection requests sequential so a failed batch cannot cancel later batches.
-    // eslint-disable-next-line no-await-in-loop
-    const result = await bestEffortOrgWrite(
-      () => connection.sobject(objectName).create(batch, { allOrNone: false }) as Promise<SaveResult | SaveResult[]>,
-      warn,
-      `${label} batch ${batchNumber}/${batchCount}`
-    );
-    if (!result) continue;
-    const saveResults = asArray(result);
-    if (saveResults.length !== batch.length) {
-      warn(
-        `Warden org ${label} batch ${batchNumber}/${batchCount} returned ${saveResults.length} result(s) for ${batch.length} record(s).`
-      );
-    }
-    const failures = saveResults.filter((saveResult) => saveResult.success !== true);
-    if (failures.length > 0) {
-      warn(`Warden org ${label} batch ${batchNumber}/${batchCount} returned ${failures.length} failed record(s).`);
-    }
-    allResults.push(...saveResults);
-  }
-  return allResults.length > 0 ? allResults : undefined;
-};
+): Promise<SaveResult[] | undefined> => saveBatches(connection, objectName, 'create', records, { warn, label });
 
-/** Apply audit updates in batches. Failures are warnings and never roll back access removal. */
-export const updateBatch = async (
+export const updateBatch = (
   connection: Connection,
   objectName: string,
   records: JsonRecord[],
   warn: (message: string) => void,
   label: string
-): Promise<SaveResult[] | undefined> => {
-  if (records.length === 0) return [];
-  const allResults: SaveResult[] = [];
-  for (let start = 0; start < records.length; start += 200) {
-    const batch = records.slice(start, start + 200);
-    const batchNumber = Math.floor(start / 200) + 1;
-    // eslint-disable-next-line no-await-in-loop
-    const result = await bestEffortOrgWrite(
-      () =>
-        connection.sobject(objectName).update(batch as never, { allOrNone: false }) as Promise<
-          SaveResult | SaveResult[]
-        >,
-      warn,
-      `${label} batch ${batchNumber}`
-    );
-    if (!result) continue;
-    const saveResults = asArray(result);
-    if (saveResults.length !== batch.length) {
-      warn(
-        `Warden org ${label} batch ${batchNumber} returned ${saveResults.length} result(s) for ${batch.length} record(s).`
-      );
-    }
-    const failures = saveResults.filter((saveResult) => saveResult.success !== true);
-    if (failures.length > 0) {
-      warn(`Warden org ${label} batch ${batchNumber} returned ${failures.length} failed record(s).`);
-    }
-    allResults.push(...saveResults);
-  }
-  return allResults.length > 0 ? allResults : undefined;
-};
+): Promise<SaveResult[] | undefined> => saveBatches(connection, objectName, 'update', records, { warn, label });
 
 export const saveRun = async (
   connection: Connection,
   fields: JsonRecord,
   warn: (message: string) => void
 ): Promise<string | undefined> => {
-  const results = await writeBatch(connection, WARDEN_RUN_OBJECT, [fields], warn, 'run');
+  const results = await saveCollectionBatches(
+    [fields],
+    (batch) => connection.sobject(WARDEN_RUN_OBJECT).create(batch, { allOrNone: false }),
+    { label: 'run', warn }
+  );
   const id = results?.[0]?.id;
-  if (results && (!results[0] || results[0].success !== true || typeof id !== 'string')) {
-    warn('Warden org run write did not return a record id.');
+  if (results.length > 0 && (results[0]?.success !== true || typeof id !== 'string')) {
+    const errors = results[0]?.errors?.map((error) =>
+      typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error)
+    );
+    warn(
+      errors?.length
+        ? `Warden org run write did not return a record id: ${errors.join('; ')}`
+        : 'Warden org run write did not return a record id.'
+    );
     return undefined;
   }
   return id;

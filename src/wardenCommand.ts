@@ -1,4 +1,3 @@
-/* eslint-disable sf-plugin/command-summary, sf-plugin/command-example */
 import type { Errors } from '@oclif/core';
 import { SfError } from '@salesforce/core';
 import { SfCommand } from '@salesforce/sf-plugins-core';

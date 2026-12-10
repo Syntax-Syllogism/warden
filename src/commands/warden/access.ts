@@ -39,6 +39,7 @@ export default class UserAccess extends WardenCommand<UserAccessResult> {
   public static readonly examples = messages.getMessages('examples');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     type: Flags.string({
       options: ['field', 'object', 'apex-class', 'vf-page', 'custom-permission', 'tab', 'record-type'] as const,
@@ -72,7 +73,7 @@ export default class UserAccess extends WardenCommand<UserAccessResult> {
       }
       const hasType = flagWasSupplied(parsedInteractive, flags, ['type']);
       if (hasSobject && hasType && flags.type !== 'field' && flags.type !== 'object') {
-        throw new SfError(messages.getMessage('errorSobjectUnsupported', [flags.type as string]));
+        throw new SfError(messages.getMessage('errorSobjectUnsupported', [flags.type]));
       }
       const mode = hasUserScope ? 'user' : hasTarget ? 'target' : await promptAccessMode();
       // The type prompt must not offer a choice that would fail the same way.
@@ -83,7 +84,7 @@ export default class UserAccess extends WardenCommand<UserAccessResult> {
         }
       } else {
         if (!flagWasSupplied(parsedInteractive, flags, ['user'])) {
-          prompts.push({ key: 'user', prompt: () => promptText('User match (field:value)') });
+          prompts.push({ key: 'user', prompt: (): Promise<string> => promptText('User match (field:value)') });
         }
         const scope = flagWasSupplied(parsedInteractive, flags, ['sobject'])
           ? 'sobject'

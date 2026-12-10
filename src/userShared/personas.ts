@@ -6,6 +6,9 @@ import {
 } from '@syntax-syllogism/warden-core';
 import type { Connection } from '@salesforce/core';
 import { describeObject } from './orgWrites.js';
+import { ASSIGNMENT_STATUS, GRANT_TYPE } from './orgPicklists.js';
+import { chunk, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
+import type { JsonRecord } from './sobjectBatch.js';
 
 export const PERSONA_OBJECT = 'wdn_Persona__c';
 export const PERSONA_COMPONENT_OBJECT = 'wdn_Persona_Component__c';
@@ -20,11 +23,7 @@ export const COMPONENT_PERSONA_FIELD = 'wdn_Persona__c';
 export const COMPONENT_TYPE_FIELD = 'wdn_Type__c';
 export const COMPONENT_REFERENCE_FIELD = 'wdn_Reference__c';
 
-type JsonRecord = Record<string, unknown>;
 type QueryResult = { records?: JsonRecord[] };
-type SaveResult = { success?: boolean; id?: string; errors?: unknown[] };
-
-const COLLECTION_BATCH_SIZE = 200;
 
 export type PersonaDocument = PersonaDefinitionsFile;
 
@@ -49,10 +48,10 @@ export const personaPackageDetected = (connection: Connection): Promise<boolean>
   describeObject(connection, PERSONA_OBJECT);
 
 const listFields = {
-  'Permission Set': 'permissionSets',
-  'Permission Set Group': 'permissionSetGroups',
-  'Public Group': 'publicGroups',
-  Queue: 'queues',
+  [GRANT_TYPE.PermissionSet]: 'permissionSets',
+  [GRANT_TYPE.PermissionSetGroup]: 'permissionSetGroups',
+  [GRANT_TYPE.PublicGroup]: 'publicGroups',
+  [GRANT_TYPE.Queue]: 'queues',
 } as const;
 
 type ListField = (typeof listFields)[keyof typeof listFields];
@@ -60,36 +59,11 @@ type ListField = (typeof listFields)[keyof typeof listFields];
 const asString = (record: JsonRecord, field: string): string | undefined =>
   typeof record[field] === 'string' ? record[field] : undefined;
 
-const asArray = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
-
-const escapeSoql = (value: string): string => value.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
-
-const batches = <T>(items: T[]): T[][] => {
-  const result: T[][] = [];
-  for (let start = 0; start < items.length; start += COLLECTION_BATCH_SIZE)
-    result.push(items.slice(start, start + COLLECTION_BATCH_SIZE));
-  return result;
-};
-
-const soqlValues = (values: string[]): string =>
-  values
-    .map(escapeSoql)
-    .map((value) => `'${value}'`)
-    .join(',');
+const soqlValues = (values: string[]): string => values.map(soqlLiteral).join(',');
 
 const queryRecords = async (connection: Connection, soql: string): Promise<JsonRecord[]> => {
   const result = (await connection.query(soql)) as QueryResult;
   return result.records ?? [];
-};
-
-const saveResults = (result: unknown): SaveResult[] => asArray(result as SaveResult | SaveResult[]);
-
-const assertSuccessful = (operation: string, result: unknown): string[] => {
-  const failures = saveResults(result).flatMap((item) => (item.success === false ? item.errors ?? [item] : []));
-  if (failures.length > 0) throw new Error(`${operation} failed: ${JSON.stringify(failures)}`);
-  return saveResults(result)
-    .map((item) => item.id)
-    .filter((id): id is string => typeof id === 'string');
 };
 
 const queryRecordsInBatches = async (
@@ -98,22 +72,11 @@ const queryRecordsInBatches = async (
   query: (batch: string[]) => string
 ): Promise<JsonRecord[]> => {
   const records: JsonRecord[] = [];
-  for (const batch of batches(values)) {
+  for (const batch of chunk(values)) {
     // eslint-disable-next-line no-await-in-loop
     records.push(...(await queryRecords(connection, query(batch))));
   }
   return records;
-};
-
-const saveInBatches = async <T>(
-  records: T[],
-  save: (batch: T[]) => Promise<unknown>,
-  operation: string
-): Promise<void> => {
-  for (const batch of batches(records)) {
-    // eslint-disable-next-line no-await-in-loop
-    assertSuccessful(operation, await save(batch));
-  }
 };
 
 const emptyPersona = (): PersonaDefinition => ({
@@ -175,7 +138,7 @@ export const readHeldPersonas = async (connection: Connection, userIds: string[]
     (batch) =>
       `SELECT Id, ${PERSONA_ASSIGNMENT_USER_FIELD}, ${PERSONA_ASSIGNMENT_PERSONA_FIELD}, wdn_Persona__r.${PERSONA_API_NAME_FIELD} FROM ${PERSONA_ASSIGNMENT_OBJECT} WHERE ${PERSONA_ASSIGNMENT_USER_FIELD} IN (${soqlValues(
         batch
-      )}) AND ${PERSONA_ASSIGNMENT_STATUS_FIELD} = 'Active'`
+      )}) AND ${PERSONA_ASSIGNMENT_STATUS_FIELD} = ${soqlLiteral(ASSIGNMENT_STATUS.Active)}`
   );
   return records.flatMap((record) => {
     const id = asString(record, 'Id');
@@ -231,10 +194,11 @@ export const importOrgPersonas = async (
     [PERSONA_API_NAME_FIELD]: apiName,
     [PERSONA_ACTIVE_FIELD]: true,
   }));
-  const personaSObject = connection.sobject(PERSONA_OBJECT) as unknown as {
-    upsert(records: unknown[], externalIdField: string): Promise<unknown>;
-  };
-  await saveInBatches(parentRecords, (batch) => personaSObject.upsert(batch, PERSONA_API_NAME_FIELD), 'Persona upsert');
+  await saveCollectionBatches(
+    parentRecords,
+    (batch) => connection.sobject(PERSONA_OBJECT).upsert(batch, PERSONA_API_NAME_FIELD),
+    { label: 'Persona upsert', failureMode: 'throw' }
+  );
   const personaIds = await readPersonaIds(connection, names);
   const desired = componentRecords(document).flatMap((component) => {
     const personaId = personaIds.get(component.apiName);
@@ -269,12 +233,10 @@ export const importOrgPersonas = async (
       [COMPONENT_TYPE_FIELD]: component.type,
       [COMPONENT_REFERENCE_FIELD]: component.reference,
     }));
-  if (toCreate.length > 0) {
-    const componentSObject = connection.sobject(PERSONA_COMPONENT_OBJECT) as unknown as {
-      create(records: unknown[]): Promise<unknown>;
-    };
-    await saveInBatches(toCreate, (batch) => componentSObject.create(batch), 'Persona component insert');
-  }
+  await saveCollectionBatches(toCreate, (batch) => connection.sobject(PERSONA_COMPONENT_OBJECT).create(batch), {
+    label: 'Persona component insert',
+    failureMode: 'throw',
+  });
   let prunedComponents = 0;
   if (prune) {
     const toDelete = existing.flatMap((component) => {
@@ -286,13 +248,11 @@ export const importOrgPersonas = async (
         ? [id]
         : [];
     });
-    if (toDelete.length > 0) {
-      const componentSObject = connection.sobject(PERSONA_COMPONENT_OBJECT) as unknown as {
-        delete(ids: string[]): Promise<unknown>;
-      };
-      await saveInBatches(toDelete, (batch) => componentSObject.delete(batch), 'Persona component delete');
-      prunedComponents = toDelete.length;
-    }
+    await saveCollectionBatches(toDelete, (batch) => connection.sobject(PERSONA_COMPONENT_OBJECT).delete(batch), {
+      label: 'Persona component delete',
+      failureMode: 'throw',
+    });
+    prunedComponents = toDelete.length;
   }
   return { personas: names.length, components: desired.length, ...(prune ? { prunedComponents } : {}) };
 };

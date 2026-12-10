@@ -70,6 +70,7 @@ export default class UserDiff extends WardenCommand<UserDiffCommandResult> {
   public static readonly examples = messages.getMessages('examples');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     user: Flags.string({
       summary: messages.getMessage('flags.user.summary'),

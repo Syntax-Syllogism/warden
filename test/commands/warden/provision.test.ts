@@ -143,7 +143,7 @@ const stubProvisionParse = (
       'dry-run': true,
       'api-version': undefined,
     },
-  } as never);
+  });
 };
 
 const configureOrgPersonaQueries = (fakeConn: FakeConnection, document: PersonaDocument): void => {
@@ -290,6 +290,11 @@ const configureLicenseAwareQueries = (
 describe('warden user provision command', () => {
   const $$ = new TestContext();
   let sfCommandStubs: ReturnType<typeof stubSfCommandUx>;
+  const warningMessages = (): string[] =>
+    sfCommandStubs.warn
+      .getCalls()
+      .map(({ args: [warning] }) => warning)
+      .filter((warning) => typeof warning === 'string');
 
   let verifyLegacyOutput: () => void;
 
@@ -320,7 +325,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'fail-on-insufficient-license': true,
       },
-    } as never);
+    });
     const result = await UserProvision.run(['--json']);
     expect(result.summary.warnings).to.equal(0);
     expect(result).not.to.have.property('licenses');
@@ -339,7 +344,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.summary.total).to.be.greaterThan(0);
@@ -363,7 +368,7 @@ describe('warden user provision command', () => {
         'no-prompt': true,
         'dry-run': false,
       },
-    } as never);
+    });
 
     try {
       await UserProvision.run(['--json']);
@@ -395,7 +400,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run([]);
 
@@ -409,9 +414,7 @@ describe('warden user provision command', () => {
     expect(result.summary.failed).to.equal(0);
     expect(result.summary.warnings).to.equal(2);
     expect(result.users.find((user) => user.id === '005existing00001AAA')?.status).to.equal('planned');
-    expect(
-      sfCommandStubs.warn.getCalls().some((call) => String(call.args[0]).includes('Projected shortfall'))
-    ).to.equal(true);
+    expect(warningMessages().some((message) => message.includes('Projected shortfall'))).to.equal(true);
     expect(fakeConn.sobject.called).to.equal(false);
   });
 
@@ -431,7 +434,7 @@ describe('warden user provision command', () => {
         'fail-on-insufficient-license': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
 
@@ -459,7 +462,7 @@ describe('warden user provision command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     let error: unknown;
     try {
@@ -492,7 +495,7 @@ describe('warden user provision command', () => {
         'fail-on-insufficient-license': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserProvision.run(['--json']);
@@ -536,7 +539,7 @@ describe('warden user provision command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.summary.total).to.equal(0);
@@ -693,7 +696,7 @@ describe('warden user provision command', () => {
         'no-prompt': true,
         'dry-run': true,
       },
-    } as never);
+    });
     parseStub.onSecondCall().resolves({
       flags: {
         'target-org': { getConnection: () => orgConnection },
@@ -702,7 +705,7 @@ describe('warden user provision command', () => {
         'no-prompt': true,
         'dry-run': true,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     await UserProvision.run(['--json']);
@@ -735,7 +738,7 @@ describe('warden user provision command', () => {
         'fail-on-insufficient-license': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.summary.total).to.equal(1);
@@ -749,8 +752,16 @@ describe('warden user provision command', () => {
       name: WARDEN_LEDGER_OBJECT,
       fields: [{ name: 'wdn_Persona__c' }],
     });
+    fakeConn.describe.withArgs(WARDEN_RUN_OBJECT).resolves({ name: WARDEN_RUN_OBJECT });
     const ledgerCreate = bulkSuccessStub('a0Gxx000000000');
+    const itemCreate = bulkSuccessStub('a0Ixx000000000');
+    const runUpdate = bulkSuccessStub('a0Rxx000000000');
     fakeConn.sobject.withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate });
+    fakeConn.sobject.withArgs(WARDEN_ITEM_OBJECT).returns({ create: itemCreate });
+    fakeConn.sobject.withArgs(WARDEN_RUN_OBJECT).returns({
+      create: sinon.stub().resolves([{ success: true, id: 'a0Rrun' }]),
+      update: runUpdate,
+    });
     const dir = mkdtempSync(join(tmpdir(), 'warden-provision-csv-ledger-test-'));
     const usersPath = join(dir, 'users.csv');
     const personasPath = join(dir, 'personas.json');
@@ -793,10 +804,12 @@ describe('warden user provision command', () => {
         'external-id': undefined,
         'no-prompt': true,
         'dry-run': false,
+        'log-to-org': true,
+        'log-detail': 'full',
         'fail-on-insufficient-license': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
 
@@ -806,6 +819,80 @@ describe('warden user provision command', () => {
     expect(ledgerRows).to.have.length(2);
     expect(ledgerRows.every((row) => row.wdn_Target_Id__c === '0PSshared')).to.equal(true);
     expect(ledgerRows.map((row) => row.wdn_Persona__c)).to.deep.equal(['a-persona-first', 'a-persona-second']);
+    expect(itemCreate.calledOnce).to.equal(true);
+    expect(runUpdate.firstCall.args[0]).to.deep.equal([
+      {
+        Id: 'a0Rrun',
+        wdn_Planned_Count__c: result.users[0].actions.length,
+        wdn_Applied_Count__c: 1,
+        wdn_Error_Count__c: 0,
+      },
+    ]);
+  });
+
+  it('flushes captured grants and marks the Run before propagating an apply error', async () => {
+    const conn = createFakeConnection();
+    conn.describe.withArgs(WARDEN_LEDGER_OBJECT).resolves({ name: WARDEN_LEDGER_OBJECT });
+    conn.describe.withArgs(WARDEN_RUN_OBJECT).resolves({ name: WARDEN_RUN_OBJECT });
+    const ledgerCreate = bulkSuccessStub('a0Gxx000000000');
+    const runUpdate = bulkSuccessStub('a0Rxx000000000');
+    const runId = 'a0Rrun';
+    const itemCreate = sinon.stub();
+    conn.sobject.withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate });
+    conn.sobject.withArgs(WARDEN_RUN_OBJECT).returns({
+      create: sinon.stub().resolves([{ success: true, id: runId }]),
+      update: runUpdate,
+    });
+    conn.sobject.withArgs(WARDEN_ITEM_OBJECT).returns({ create: itemCreate });
+    const dir = mkdtempSync(join(tmpdir(), 'warden-provision-aborted-'));
+    const usersPath = join(dir, 'users.json');
+    writeFileSync(usersPath, JSON.stringify({ users: [] }));
+    const preview = emptyProvisionResult();
+    preview.summary.total = 2;
+    sinon.stub(provision, 'plan').resolves({ preview, warnings: [] } as unknown as ProvisionPlan);
+    const originalError = new Error('later assignment state query failed');
+    sinon.stub(provision, 'apply').callsFake(async (connection) => {
+      await connection.sobject('PermissionSetAssignment').create([
+        { AssigneeId: '005target', PermissionSetId: '0PSfirst' },
+        { AssigneeId: '005target', PermissionSetId: '0PSsecond' },
+      ]);
+      throw originalError;
+    });
+    sinon.stub(UserProvision.prototype as unknown as Record<string, unknown>, 'parse').resolves({
+      flags: {
+        'target-org': { getConnection: () => conn },
+        'users-def': usersPath,
+        'persona-source': 'file',
+        'no-prompt': true,
+        'log-to-org': true,
+        'log-detail': 'full',
+      },
+    });
+
+    try {
+      await UserProvision.run(['--json']);
+      expect.fail('Expected provisioning to throw');
+    } catch (error) {
+      expect(error).to.have.property('cause', originalError);
+      expect(ledgerCreate.calledOnce).to.equal(true);
+      expect(runUpdate.calledOnce).to.equal(true);
+    }
+
+    const [rows] = ledgerCreate.firstCall.args as [Array<Record<string, unknown>>];
+    expect(rows.map((row) => row.wdn_Target_Id__c)).to.deep.equal(['0PSfirst', '0PSsecond']);
+    for (const row of rows) {
+      expect(row).to.include({ wdn_User__c: '005target', wdn_Granted_By_Run__c: runId });
+      expect(row).not.to.have.property('wdn_Persona__c');
+    }
+    expect(itemCreate.notCalled).to.equal(true);
+    expect(runUpdate.firstCall.args[0]).to.deep.equal([
+      {
+        Id: runId,
+        wdn_Planned_Count__c: 2,
+        wdn_Applied_Count__c: 1,
+        wdn_Error_Count__c: 1,
+      },
+    ]);
   });
 
   it('produces byte-equivalent command results for equivalent CSV and JSON definitions', async () => {
@@ -882,7 +969,7 @@ describe('warden user provision command', () => {
         'fail-on-insufficient-license': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].errors[0]).to.equal('Missing required fields for insert: LastName.');
@@ -910,7 +997,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
     const confirmStub = sinon
       .stub(UserProvision.prototype as unknown as { confirm: () => Promise<boolean> }, 'confirm')
       .resolves(true);
@@ -942,7 +1029,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
     const confirmStub = sinon
       .stub(UserProvision.prototype as unknown as { confirm: () => Promise<boolean> }, 'confirm')
       .resolves(true);
@@ -1017,7 +1104,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const userSobject = fakeConn.sobject.withArgs('User').returnValues[0] as {
@@ -1090,7 +1177,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const userQueries = fakeConn.query
@@ -1160,7 +1247,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users.every((user) => user.status !== 'failed')).to.equal(true);
@@ -1218,7 +1305,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
@@ -1285,7 +1372,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users.map((user) => user.matchedBy)).to.deep.equal(['Username', 'FederationIdentifier']);
@@ -1312,7 +1399,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.summary.warnings).to.be.greaterThan(0);
@@ -1390,7 +1477,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
     await UserProvision.run(['--json']);
     const groupMember = fakeConn.sobject.withArgs('GroupMember').returnValues[0] as { delete: sinon.SinonStub };
     const deletes = groupMember.delete
@@ -1487,7 +1574,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const permissionSetAssignment = fakeConn.sobject.withArgs('PermissionSetAssignment').returnValues[0] as {
@@ -1547,7 +1634,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
     expect(result.users[0].matchedBy).to.equal('FederationIdentifier');
@@ -1606,7 +1693,7 @@ describe('warden user provision command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
     expect(result.users[0].errors.join(' ')).to.include('PSA failed');
@@ -1673,7 +1760,7 @@ describe('warden user provision command', () => {
         'output-file': outputFile,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
@@ -1735,7 +1822,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
     expect(result.users[0].errors.join(' ')).to.include('not updateable');
@@ -1798,7 +1885,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].errors.join(' ')).to.include('Cross-reference update candidates for this user:');
@@ -1866,7 +1953,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('created');
@@ -1933,7 +2020,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const conflictUser = result.users.find((u) => u.personas.includes('b'));
@@ -1984,7 +2071,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const createCall = fakeConn.sobjectMap.User.create.firstCall;
@@ -2033,7 +2120,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const createCall = fakeConn.sobjectMap.User.create.firstCall;
@@ -2084,7 +2171,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const updateCall = fakeConn.sobjectMap.User.update.firstCall;
@@ -2135,7 +2222,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const createCall = fakeConn.sobjectMap.User.create.firstCall;
@@ -2184,7 +2271,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].personas).to.deep.equal(['base', 'support']);
@@ -2239,7 +2326,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const createCall = fakeConn.sobjectMap.User.create.firstCall;
@@ -2288,7 +2375,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const createCall = fakeConn.sobjectMap.User.create.firstCall;
@@ -2344,7 +2431,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run(['--json']);
     const createCall = fakeConn.sobjectMap.User.create.firstCall;
@@ -2400,7 +2487,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('created');
@@ -2456,7 +2543,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('created');
@@ -2513,7 +2600,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const badUser = result.users.find((u) => u.key.includes('bad'));
@@ -2575,7 +2662,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const badUser = result.users.find((u) => u.key.includes('bad'));
@@ -2627,7 +2714,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const badUser = result.users[0];
@@ -2669,7 +2756,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
 
@@ -2695,7 +2782,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     const errors = result.users[0].errors.join(' ');
@@ -2755,7 +2842,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('created');
@@ -2807,11 +2894,11 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     // No --json: per-user failures must be surfaced as warnings, not hidden behind the summary line.
     await UserProvision.run([]);
-    const warned = sfCommandStubs.warn.getCalls().map((c) => String(c.args[0]));
+    const warned = warningMessages();
     expect(warned.some((m) => m.includes('conflict@example.test') && m.toLowerCase().includes('failed'))).to.equal(
       true
     );
@@ -2876,7 +2963,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run([]);
     const rendered = sfCommandStubs.log.firstCall.args[0] as string;
@@ -2944,7 +3031,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     await UserProvision.run([]);
     const rendered = sfCommandStubs.log.firstCall.args[0] as string;
@@ -2993,7 +3080,7 @@ describe('warden user provision command', () => {
         'dry-run': false,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
     expect(result.users[0].status).to.equal('failed');
@@ -3033,7 +3120,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
 
@@ -3085,7 +3172,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     const result = await UserProvision.run(['--json']);
 
@@ -3112,7 +3199,7 @@ describe('warden user provision command', () => {
         'dry-run': true,
         'api-version': undefined,
       },
-    } as never);
+    });
 
     try {
       await UserProvision.run(['--json']);
@@ -3330,7 +3417,7 @@ describe('warden user provision command', () => {
           'fuzzy-username': false,
           ...extraFlags,
         },
-      } as never);
+      });
       return UserProvision.run([]);
     };
 
@@ -3347,7 +3434,7 @@ describe('warden user provision command', () => {
         action: 'created',
         status: 'applied',
       });
-      expect(sfCommandStubs.warn.args.flat().join(' ')).to.include('Salesforce');
+      expect(warningMessages().some((message) => message.includes('Salesforce'))).to.equal(true);
       expect(confirm.called).to.equal(false);
     });
 
@@ -3571,7 +3658,9 @@ describe('warden user provision command', () => {
       });
       expect(result.users[0].relatedRecords?.[0]).to.include({ action: 'wouldCreate', status: 'planned' });
       expect(conn.sobject.called).to.equal(false);
-      expect(sfCommandStubs.warn.args.flat().join(' ')).to.include('--cleanup-on-failure has no effect with --dry-run');
+      expect(
+        warningMessages().some((message) => message.includes('--cleanup-on-failure has no effect with --dry-run'))
+      ).to.equal(true);
     });
 
     it('fails only a user with a missing referenced context key', async () => {

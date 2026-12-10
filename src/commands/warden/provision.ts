@@ -1,22 +1,17 @@
 /* eslint-disable camelcase */
-import { Messages, SfError, type Connection } from '@salesforce/core';
+import { Messages, SfError } from '@salesforce/core';
 import { Flags } from '@salesforce/sf-plugins-core';
 import { renderProvisionCsv, renderProvisionHuman } from '@syntax-syllogism/warden-core';
 import type { ProvisionResult } from '@syntax-syllogism/warden-core';
+import { RUN_MODE } from '../../userShared/orgPicklists.js';
 import { confirmWithTimeout } from '../../userShared/prompting.js';
-import { applyProvisionRequest, planProvisionRequest } from '../../userShared/provisionRequest.js';
+import { planProvisionRequest } from '../../userShared/provisionRequest.js';
 import { outputFlags } from '../../userShared/outputFlags.js';
 import {
   buildProvenance,
-  buildReconciliationItems,
   captureProvisioningWrites,
   detectConnectedPackage,
   saveRun,
-  updateRun,
-  bestEffortOrgWrite,
-  writeBatch,
-  WARDEN_ITEM_OBJECT,
-  type ConnectedPackage,
 } from '../../userShared/orgWrites.js';
 import {
   apiVersionFlag,
@@ -47,7 +42,7 @@ import {
   promptText,
 } from '../../userShared/prompting.js';
 import { rethrowLegacyPersonaDefinitionError, WardenCommand } from '../../wardenCommand.js';
-import { writeProvisionLedger } from '../../userShared/provisionLedger.js';
+import { applyProvisionWithAudit, insufficientLicenseError } from '../../userShared/provisionLedger.js';
 
 Messages.importMessagesDirectoryFromMetaUrl(import.meta.url);
 const messages = Messages.loadMessages('@syntax-syllogism/warden', 'warden.provision');
@@ -58,6 +53,7 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
   public static readonly examples = messages.getMessages('examples');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     'users-def': Flags.file({ exists: true, summary: messages.getMessage('flags.users-def.summary') }),
     'personas-def': Flags.file({
@@ -117,7 +113,7 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
       flags['no-prompt'] = true;
       const prompts: InteractivePrompt[] = [];
       if (!flagWasSupplied(parsedInteractive, flags, ['users-def'])) {
-        prompts.push({ key: 'users-def', prompt: () => promptExistingFile('Users definition file') });
+        prompts.push({ key: 'users-def', prompt: (): Promise<string> => promptExistingFile('Users definition file') });
       }
       if (!flagWasSupplied(parsedInteractive, flags, ['personas-def'])) {
         prompts.push({ key: 'personas-def', prompt: () => promptOptionalExistingFile('Personas definition file') });
@@ -186,22 +182,14 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
     // Connected writes are intentionally composed around the core use case. Core remains
     // responsible for provisioning policy and DML; this adapter only observes successful
     // assignment inserts and persists optional audit records.
-    let connectedPackage: ConnectedPackage = { ledgerAvailable: false, runAvailable: false };
-    let runId: string | undefined;
-    let capturedWrites: ReturnType<typeof captureProvisioningWrites> | undefined;
-    // The command contract keeps dry-run completely write-free, including optional audit sinks.
-    const connectedWritesRequested = !flags['dry-run'];
-    if (connectedWritesRequested) {
-      connectedPackage = await detectConnectedPackage(conn);
-      if (connectedPackage.ledgerAvailable) capturedWrites = captureProvisioningWrites(conn);
-    }
-    const provisioningConnection = capturedWrites?.connection ?? conn;
+    const connectedPackage = flags['dry-run'] ? undefined : await detectConnectedPackage(conn);
+    const capturedWrites = connectedPackage?.ledgerAvailable ? captureProvisioningWrites(conn) : undefined;
 
     if (flags['dry-run'] && flags['cleanup-on-failure']) {
       this.warn(messages.getMessage('warning.cleanupIgnoredInDryRun'));
     }
     const planned = await planProvisionRequest(
-      provisioningConnection,
+      capturedWrites?.connection ?? conn,
       {
         usersDef: usersPath,
         personasDef: flags['personas-def'],
@@ -229,19 +217,19 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
     if (plan.warnings.length > 0 && context.interactive) {
       await this.acknowledgeWarnings(plan.warnings, flags['no-prompt'] || Boolean(flags.interactive));
     }
-    if (logToOrg && connectedPackage.runAvailable) {
+    let runId: string | undefined;
+    if (logToOrg && connectedPackage?.runAvailable) {
       const provenance = buildProvenance({
         definitionPath: flags['personas-def'] ?? usersPath,
       });
       runId = await saveRun(
-        provisioningConnection,
+        conn,
         {
-          wdn_Mode__c: flags['dry-run'] ? 'Preview' : 'Apply',
+          wdn_Mode__c: RUN_MODE.Apply,
           wdn_Scope__c: [usersPath, flags['personas-def']].filter(Boolean).join(', '),
           wdn_Planned_Count__c: 0,
           wdn_Applied_Count__c: 0,
           wdn_Error_Count__c: 0,
-          wdn_Unmanaged_Count__c: 0,
           wdn_Source_System__c: provenance.sourceSystem,
           wdn_Cli_Version__c: provenance.cliVersion,
           wdn_Invoking_User__c: provenance.invokingUser,
@@ -252,20 +240,17 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
         (message) => this.warn(message)
       );
     }
+    const getMessage = messages.getMessage.bind(messages);
     const output = flags['dry-run']
       ? plan.preview
-      : await applyProvisionRequest(provisioningConnection, plan, messages.getMessage.bind(messages));
-
-    await this.writeConnectedRecords({
-      connection: provisioningConnection,
-      connectedPackage,
-      capturedWrites,
-      personasDoc: ledgerPersonasDoc,
-      output,
-      runId,
-      logDetail,
-      dryRun: flags['dry-run'],
-    });
+      : await applyProvisionWithAudit(conn, plan, {
+          capture: capturedWrites ?? (runId ? captureProvisioningWrites(conn) : undefined),
+          ledgerAvailable: connectedPackage?.ledgerAvailable,
+          personasDoc: ledgerPersonasDoc,
+          run: runId ? { id: runId, logDetail } : undefined,
+          warn: (message) => this.warn(message),
+          getMessage,
+        });
 
     const result = { ...output, personaSource: personaSourceLabel };
     const csv = renderProvisionCsv(output);
@@ -279,14 +264,9 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
       human: renderProvisionHuman(output, personaSourceLabel, messages.getMessage.bind(messages)),
     });
     if (output.summary.failed > 0) process.exitCode = 1;
-    if (flags['fail-on-insufficient-license'] && output.licenses?.some((license) => license.shortfall > 0)) {
-      const shortfalls = output.licenses
-        .filter((license) => license.shortfall > 0)
-        .map((license) => `${license.licenseName} (${license.shortfall})`)
-        .join(', ');
-      throw Object.assign(new SfError(messages.getMessage('errorInsufficientLicense', [shortfalls])), {
-        result: output,
-      });
+    if (flags['fail-on-insufficient-license']) {
+      const error = insufficientLicenseError(output, getMessage, SfError);
+      if (error) throw error;
     }
     return result;
   }
@@ -315,59 +295,6 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
     for (const license of output.licenses ?? []) {
       if (license.shortfall > 0)
         this.warn(messages.getMessage('warningInsufficientLicense', [license.licenseName, license.shortfall]));
-    }
-  }
-
-  private async writeConnectedRecords(options: {
-    connection: Connection;
-    connectedPackage: ConnectedPackage;
-    capturedWrites?: ReturnType<typeof captureProvisioningWrites>;
-    personasDoc?: Awaited<
-      ReturnType<typeof import('@syntax-syllogism/warden-core').readProvisionDefinitions>
-    >['personasDoc'];
-    output: ProvisionResult;
-    runId?: string;
-    logDetail: 'summary' | 'full';
-    dryRun: boolean;
-  }): Promise<void> {
-    const warn = (message: string): void => {
-      this.warn(message);
-    };
-    try {
-      if (!options.dryRun && options.connectedPackage.ledgerAvailable && options.capturedWrites) {
-        await writeProvisionLedger(options.connection, {
-          state: options.capturedWrites.state,
-          output: options.output,
-          personasDoc: options.personasDoc,
-          runId: options.runId,
-          warn,
-        });
-      }
-      if (!options.runId) return;
-      const items = options.logDetail === 'full' ? buildReconciliationItems(options.output, options.runId) : [];
-      if (items.length > 0) {
-        await bestEffortOrgWrite(
-          () => writeBatch(options.connection, WARDEN_ITEM_OBJECT, items, warn, 'item'),
-          warn,
-          'item'
-        );
-      }
-      await updateRun(
-        options.connection,
-        options.runId,
-        {
-          wdn_Planned_Count__c: options.logDetail === 'full' ? items.length : options.output.summary.total,
-          wdn_Applied_Count__c: options.output.users.filter(
-            (user) => user.status === 'created' || user.status === 'updated'
-          ).length,
-          wdn_Error_Count__c: options.output.summary.failed,
-          wdn_Unmanaged_Count__c: 0,
-        },
-        warn
-      );
-    } catch (error) {
-      // Connected records are an audit sink. They must never change provisioning's result.
-      warn(`Warden org audit write failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

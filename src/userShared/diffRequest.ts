@@ -60,7 +60,7 @@ export const runDiffRequest = async (conn: Connection, input: DiffRequestInput):
 
   if (typeof input.user === 'string') {
     return diff
-      .run(conn, { mode: 'user', verify: false, user: input.user, against: input.against as string })
+      .run(conn, { mode: 'user', verify: false, user: input.user, against: input.against })
       .catch(rethrowLegacyUserValueError);
   }
 

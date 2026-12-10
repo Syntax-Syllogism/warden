@@ -11,11 +11,13 @@ This page is for admins who want Warden to leave an audit trail in the org. `sf 
 
 On a live run, Warden checks for the ledger and Run objects with separate `describe` calls. The package has no namespace and uses the `wdn_` prefix.
 
-- **`wdn_Provisioned_Grant__c`** (the ledger). If the object exists, Warden writes one row for each permission set, permission set group, public group, or queue assignment the run created. If several personas asked for the same grant, you get one row per persona. When the ledger exposes `wdn_Persona__c` and Warden can resolve the persona in the org, the row stores its Id. Rows carry the target label when the org supplied one, and the target Id otherwise.
+- **`wdn_Provisioned_Grant__c`** (the ledger). If the object exists, Warden writes one row for each permission set, permission set group, public group, or queue assignment the run created. If several personas asked for the same grant, you get one row per persona. When the ledger exposes `wdn_Persona__c` and Warden can resolve the persona in the org, the row stores its Id. Rows carry the target label when the org supplied one, and the target Id otherwise. If Warden cannot determine the group type for captured memberships, it records them as Public Group and warns once per ledger write that queue grants may be mislabelled.
 - **`wdn_Reconciliation_Run__c`**. With `--log-to-org`, Warden creates a Run record after planning and any required warning confirmation, before applying provisioning changes, and updates its counts afterward. Declining the warnings creates no Run, ledger, or Item records. The Run records the CLI version, the invoking OS user, the CI job, the definition path, and the definition repository SHA when known.
 - **`wdn_Reconciliation_Item__c`**. With `--log-to-org --log-detail full`, Warden tries to write one Item for each provision action, related-record result, and error, plus one for each user with no reported item. Warden finds out whether the Item object exists by attempting the write, not by a separate `describe`. The default `summary` detail writes the Run header and counts, and no Items.
 
 The ledger and the Run log are independent. `--log-to-org` needs the Run object; the ledger doesn't need that flag. If `describe` can't confirm an object, that part is skipped and provisioning carries on. If an Item can't be saved, Warden warns and continues.
+
+If provisioning throws during apply, both the CLI and sfd try to write the grants already captured. Those rows have no persona attribution because apply returned no result. If the CLI created a Run, it records the planned user count, the number of distinct users with captured grants, and an error count of one. Warden attempts these writes before reporting the original error.
 
 ## Flags and safety rules
 
@@ -48,7 +50,7 @@ A live `sf warden strip` with `--persona` or `--all-personas` writes revocation 
 
 - **`wdn_Persona_Assignment__c`**: for each user the run didn't fail on, the removed personas' assignments get `wdn_Status__c` = `Revoked`, `wdn_Revoked_On__c` set to the run time, and `wdn_Revoked_By__c` set to the running user's Id when the connection reports one. Warden reads only `Active` assignments as held personas, so a revoked assignment doesn't count in later runs.
 - **`wdn_Provisioned_Grant__c`** (the ledger): rows for the removed persona, user, and target get both `wdn_Revoked_On__c` and `wdn_Revoked_By_Run__c`. If the Revoke run can't be saved, or its Run object or fields are missing, Warden issues one warning and skips the ledger update. Persona-assignment revocation still proceeds. Targets kept by another persona, and targets whose removal failed, are left alone. Warden reads ledger rows only when the ledger object is available.
-- **`wdn_Reconciliation_Run__c`**: one Run per live persona strip, with `wdn_Mode__c` = `Revoke` and `wdn_Source_System__c` = `Warden CLI`. It's created after the access removal, carries no counts or Items, and is skipped unless both fields exist.
+- **`wdn_Reconciliation_Run__c`**: one Run per live persona strip, with `wdn_Mode__c` = `Revoke` and `wdn_Source_System__c` = `warden-cli`. It's created after the access removal, carries no counts or Items, and is skipped unless both fields exist.
 
 Warden checks each object with `describe` before writing. If a persona-assignment or ledger field is missing, as on an older package, Warden warns and skips only that write. If the Revoke run's fields are missing, no run is created and the ledger update is skipped with the single warning above. Failed or partial batches also warn. None of these writes changes strip's result or exit code.
 

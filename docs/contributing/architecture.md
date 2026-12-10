@@ -27,7 +27,7 @@ file destinations, connected-org audit writes, and Salesforce CLI JSON envelopes
 | `snapshot`                                         | Resolve the selection and retain failed rows; call core `snapshot.run()` with successful targets and write the returned file.                                                                                                                            |
 | `persona export`, `persona import`, `persona diff` | Retain the plugin's org-package integration.                                                                                                                                                                                                             |
 
-All eight lifecycle/audit commands use core's public use-case facade. Access and
+The lifecycle and audit commands in the table use core's public use-case facade. Access and
 provision human output uses core renderers; provision supplies the CLI message
 lookup, while access uses core's English empty-state text.
 
@@ -49,10 +49,36 @@ and `personaImportRequest.ts`. The oclif commands and the sfd operations in
 error codes, result ordering, the plan/apply split, and the file-writing
 callback (snapshot). They do not prompt or print: the oclif commands keep flag
 parsing, prompts, and rendering, and `src/sfd/errors.ts` maps request errors to
-sfd's `code`/`actions` shape. The provisioning ledger writer,
-`src/userShared/provisionLedger.ts`, is the exception: the oclif `provision`
-command and the sfd apply both call it. Run and Item audit writes stay in the
-oclif `provision` command. See [sfd operations](../sfd.md).
+sfd's `code`/`actions` shape. `src/userShared/provisionLedger.ts` is the
+exception: its `applyProvisionWithAudit` wraps apply for both the oclif
+`provision` command and the sfd apply, and writes the grant ledger. Only the
+oclif command passes a Run, so it alone writes Run and Item records. See
+[sfd operations](../sfd.md).
+
+## Connected org write helpers
+
+The optional warden-base writes are split across three modules:
+
+- `src/userShared/orgWrites.ts` runs the `describe` checks (`detectConnectedPackage`,
+  `describeObjectFields`), builds ledger, Run, and Item rows, and holds the Run
+  save and update helpers.
+- `src/userShared/sobjectBatch.ts` holds the helpers every org write shares:
+  `asArray`, `soqlLiteral`, `chunk` (200 records per batch), and `saveBatches`.
+  `saveBatches` sends sequential `allOrNone: false` batches and warns on
+  failed records. The lower-level `saveCollectionBatches` also has a `'throw'`
+  mode, which persona writes in `personas.ts` use.
+- `src/userShared/provisionLedger.ts`, described above, wraps provision apply.
+
+Grant types come from observation, not from core's API. `captureProvisioningWrites`
+wraps the connection in a Proxy and records successful assignment inserts.
+`rememberQueryRecords` in `orgWrites.ts` infers each group's type by matching
+`FROM <Object>` and `Type = 'Queue'|'Regular'` in core's SOQL. A query change in
+core can therefore mislabel grants. `test/userShared/provisionCaptureContract.test.ts`
+runs core's real provision plan and apply against a stub connection. It asserts
+only the captured grant types, including Queue, and includes a case where the
+Group query omits `Type`. A `GroupMember` whose group type was not captured is
+recorded as Public Group, and the ledger write warns once. Replacing this
+inference with a core API that returns applied grants is a planned follow-up.
 
 ## CLI compatibility adapters
 
@@ -65,7 +91,7 @@ contract: related-record failures also
 mark the user failed and populate user errors, cross-reference failures retain
 candidate diagnostics, and live summary warning counts exclude license
 shortfalls. Dry-run license reporting remains in the core preview; see
-[Command details](../provisioning.md#license-headroom).
+[Provisioning](../provisioning.md#license-headroom).
 The provision command reparses user definitions to preserve the legacy CSV
 error format without source-row prefixes, and retains the missing-persona-file
 validation error.
@@ -118,6 +144,12 @@ fixture without an org:
   field or relationship of its named object in the fixture.
 - Every token in `src/` must appear in `CLI_CONTRACT_USAGE`. When you add a
   package name to the CLI, add it to that map under its object.
+- Each value in `CLI_PICKLIST_USAGE` (same file) must appear in the fixture's
+  `values` for that field. The picklist constants live in
+  `src/userShared/orgPicklists.ts` (`RUN_MODE`, `ASSIGNMENT_STATUS`,
+  `GRANT_TYPE`, `ITEM_STATUS`). Use them instead of string literals for
+  picklist values the CLI writes or filters on, and add any new picklist field
+  to `CLI_PICKLIST_USAGE`.
 
 A failure here means either the fixture needs a refresh, or the CLI is using a
-name warden-base doesn't define.
+name or picklist value warden-base doesn't define.

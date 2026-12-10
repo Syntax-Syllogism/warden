@@ -1,4 +1,3 @@
-/* eslint-disable camelcase */
 import { Messages, SfError } from '@salesforce/core';
 import { Flags } from '@salesforce/sf-plugins-core';
 import { renderLifecycleResult } from '@syntax-syllogism/warden-core';
@@ -53,6 +52,7 @@ export default class UserStrip extends WardenCommand<LifecycleResult> {
   public static readonly examples = messages.getMessages('examples');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     user: userFlag,
     'users-def': usersDefFlag,
@@ -132,8 +132,8 @@ export default class UserStrip extends WardenCommand<LifecycleResult> {
         selection = await promptUserSelection();
         prompts.push(
           selection === 'user'
-            ? { key: 'user', prompt: () => promptText('User match (field:value)') }
-            : { key: 'users-def', prompt: () => promptExistingFile('Users definition file') }
+            ? { key: 'user', prompt: (): Promise<string> => promptText('User match (field:value)') }
+            : { key: 'users-def', prompt: (): Promise<string> => promptExistingFile('Users definition file') }
         );
       }
       if (hasUsersDef || selection === 'users-def') {

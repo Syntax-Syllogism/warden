@@ -18,6 +18,7 @@ export default class PersonaDiffCommand extends WardenCommand<PersonaDiff> {
   public static readonly description = messages.getMessage('description');
 
   public static readonly flags = {
+    ...WardenCommand.flags,
     'target-org': targetOrgFlag,
     input: Flags.file({ exists: true, required: true, summary: messages.getMessage('flags.input.summary') }),
     'api-version': apiVersionFlag,

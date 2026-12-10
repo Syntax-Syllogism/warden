@@ -51,7 +51,7 @@ describe('plan/apply command gates', () => {
           user: 'UnknownField:value',
           'dry-run': true,
         },
-      } as never);
+      });
       try {
         await command.run(['--json']);
         expect.fail('Expected unknown match field to fail');
@@ -72,7 +72,7 @@ describe('plan/apply command gates', () => {
           'dry-run': false,
           'no-prompt': false,
         },
-      } as never);
+      });
       const confirm = sinon.stub(command.prototype as unknown as Record<string, unknown>, 'confirm').resolves(false);
       try {
         await command.run([]);
@@ -95,7 +95,7 @@ describe('plan/apply command gates', () => {
             'dry-run': mode === 'dry-run',
             'no-prompt': mode === 'no-prompt',
           },
-        } as never);
+        });
         const confirm = sinon.stub(command.prototype as unknown as Record<string, unknown>, 'confirm');
         await command.run(mode === 'json' ? ['--json'] : []);
         expect(confirm.called).to.equal(false);
@@ -130,7 +130,7 @@ describe('plan/apply command gates', () => {
         'no-prompt': true,
         'dry-run': false,
       },
-    } as never);
+    });
     const result = await UserStrip.run(['--json']);
     expect(result.summary).to.deep.equal({ total: 2, changed: 1, unchanged: 0, failed: 1 });
     expect(result.users[0].actions).to.deep.equal([]);
@@ -163,7 +163,7 @@ describe('plan/apply command gates', () => {
         'dry-run': false,
         'log-to-org': true,
       },
-    } as never);
+    });
     const confirm = sinon
       .stub(UserProvision.prototype as unknown as Record<string, unknown>, 'confirm')
       .callsFake(async () => {
@@ -214,7 +214,7 @@ describe('plan/apply command gates', () => {
           'dry-run': mode === 'dry-run',
           'no-prompt': mode === 'no-prompt',
         },
-      } as never);
+      });
       const plan = sinon.spy(restore, 'plan');
       const apply = sinon.spy(restore, 'apply');
       const confirm = sinon

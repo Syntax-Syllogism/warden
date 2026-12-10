@@ -13,8 +13,13 @@ on:
 
 jobs:
   ci:
-    name: CI Checks
-    runs-on: ubuntu-latest
+    name: CI (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
 
     steps:
       - name: Checkout repository
@@ -23,7 +28,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: yarn
           # @syntax-syllogism/docs-theme is only on GitHub Packages, and the
           # per-repo GITHUB_TOKEN cannot read packages from another repo.

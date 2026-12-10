@@ -65,7 +65,7 @@ type PersonaImportOperation = WriteOperation<PersonaImportOptions, PersonaImport
 
 const personaImportOperation = (): PersonaImportOperation => {
   const found = operations.operations.find((operation) => operation.descriptor.id === 'warden.persona-import');
-  if (!found || found.kind !== 'write') throw new Error('Missing write operation warden.persona-import');
+  if (found?.kind !== 'write') throw new Error('Missing write operation warden.persona-import');
   return found as unknown as PersonaImportOperation;
 };
 
@@ -108,13 +108,13 @@ type WriteUnderTest = WriteOperation<Record<string, unknown>, Record<string, unk
 
 const writeOperation = (id: WriteId): WriteUnderTest => {
   const found = operations.operations.find((operation) => operation.descriptor.id === id);
-  if (!found || found.kind !== 'write') throw new Error(`Missing write operation ${id}`);
-  return found as unknown as WriteUnderTest;
+  if (found?.kind !== 'write') throw new Error(`Missing write operation ${id}`);
+  return found;
 };
 
 const stripOperation = (): WriteOperation<Record<string, unknown>, Record<string, unknown>, LifecycleResult> => {
   const found = operations.operations.find((operation) => operation.descriptor.id === 'warden.strip');
-  if (!found || found.kind !== 'write') throw new Error('Missing write operation warden.strip');
+  if (found?.kind !== 'write') throw new Error('Missing write operation warden.strip');
   return found as unknown as WriteOperation<Record<string, unknown>, Record<string, unknown>, LifecycleResult>;
 };
 
@@ -146,11 +146,10 @@ const lifecycleUser = (actionKey: string) => ({
   errors: [],
 });
 
-const lifecycleResult = (changed = true, actionKey = 'frozen', failed = 0): LifecycleResult =>
-  ({
-    summary: { total: (changed ? 1 : 0) + failed, changed: changed ? 1 : 0, unchanged: 0, failed },
-    users: changed ? [lifecycleUser(actionKey)] : [],
-  } as LifecycleResult);
+const lifecycleResult = (changed = true, actionKey = 'frozen', failed = 0): LifecycleResult => ({
+  summary: { total: (changed ? 1 : 0) + failed, changed: changed ? 1 : 0, unchanged: 0, failed },
+  users: changed ? [lifecycleUser(actionKey)] : [],
+});
 
 const lifecyclePlan = (changed = true, actionKey = 'frozen'): FreezePlan =>
   ({
@@ -168,6 +167,12 @@ const stripUser = (status: 'changed' | 'failed' | 'planned' | 'unchanged' = 'pla
   skipped: [],
   warnings: [],
   errors: status === 'failed' ? ['User could not be resolved'] : [],
+});
+
+const heldAssignmentRecord = (id: string, apiName = 'support') => ({
+  Id: id,
+  ['wdn_User__c']: '005target',
+  ['wdn_Persona__r']: { ['wdn_Api_Name__c']: apiName },
 });
 
 const stripPlan = (hasDml = true, failed = 0): StripPlan => {
@@ -208,7 +213,7 @@ const stripPlan = (hasDml = true, failed = 0): StripPlan => {
       users: failed > 0 ? [stripUser('failed')] : [result],
     },
     warnings: [],
-  } as StripPlan;
+  };
 };
 
 const failedLifecyclePlan = (actionKey = 'frozen'): FreezePlan =>
@@ -218,13 +223,12 @@ const failedLifecyclePlan = (actionKey = 'frozen'): FreezePlan =>
     warnings: [],
   } as unknown as FreezePlan);
 
-const restorePlan = (changed = true): RestorePlan =>
-  ({
-    preview: lifecycleResult(changed, 'assignedPermissionSet'),
-    users: [],
-    warnings: [],
-    errors: [],
-  } as unknown as RestorePlan);
+const restorePlan = (changed = true): RestorePlan => ({
+  preview: lifecycleResult(changed, 'assignedPermissionSet'),
+  users: [],
+  warnings: [],
+  errors: [],
+});
 
 const provisionResult = (changed = true, failed = 0): ProvisionResult =>
   ({
@@ -404,6 +408,120 @@ describe('sfd warden write operations', () => {
     expect(applyContext.failures).to.equal(1);
   });
 
+  for (const personaSource of ['org', 'file'] as const) {
+    it(`plans strip in two passes and scopes ledger provenance for the ${personaSource} source`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'warden-sfd-strip-plan-'));
+      writeFileSync(
+        join(directory, 'users.json'),
+        JSON.stringify({ users: [{ Username: 'target@example.test', personas: ['support'] }] })
+      );
+      writeFileSync(join(directory, 'personas.json'), JSON.stringify({ personas: { support: {} } }));
+      const corePlan = stripPlan();
+      const secondState = {
+        ...corePlan.states[0],
+        target: { ...corePlan.states[0].target, Id: '005other', value: 'other@example.test' },
+      };
+      const corePlanner = sinon.stub(strip, 'plan').resolves(corePlan);
+      corePlanner.onFirstCall().resolves({ ...corePlan, states: [...corePlan.states, secondState] });
+      const query = sinon.stub().resolves({ records: [] });
+      query.withArgs(sinon.match(`FROM ${PERSONA_ASSIGNMENT_OBJECT} WHERE`)).resolves({
+        records: [heldAssignmentRecord('a0Aassignment')],
+      });
+      query.withArgs(sinon.match(`FROM ${WARDEN_LEDGER_OBJECT} WHERE`)).resolves({
+        records: [
+          { ...heldAssignmentRecord('a0Lledger'), ['wdn_Target_Id__c']: '0PSsupport' },
+          { Id: 'a0Lunscoped', ['wdn_User__c']: '005target', ['wdn_Target_Id__c']: '0PSother' },
+        ],
+      });
+      const connection = {
+        query,
+        describe: sinon.stub().callsFake(async (name: string) => ({
+          name,
+          fields: name === WARDEN_LEDGER_OBJECT ? [{ name: 'wdn_Persona__c' }] : [],
+        })),
+      };
+
+      const plan = await stripOperation().plan(
+        connection as never,
+        {
+          ...stripOptions(),
+          user: undefined,
+          usersDef: 'users.json',
+          personasDef: 'personas.json',
+          personas: ['support'],
+          personaSource,
+        },
+        context(directory)
+      );
+
+      expect(corePlanner.callCount).to.equal(2);
+      const ledgerDescribe = connection.describe.withArgs(WARDEN_LEDGER_OBJECT);
+      if (personaSource === 'org') {
+        sinon.assert.callOrder(corePlanner, query, ledgerDescribe);
+      } else {
+        sinon.assert.callOrder(ledgerDescribe, corePlanner, query);
+      }
+      expect(corePlanner.secondCall.args[1].ledgerTargets).to.deep.equal([
+        { userId: '005target', targetId: '0PSsupport', persona: 'support' },
+      ]);
+      const queriedIds = personaSource === 'org' ? "'005target'" : "'005target','005other'";
+      expect(query.lastCall.args[0]).to.include(`wdn_User__c IN (${queriedIds})`);
+      expect(plan.planned).to.deep.include({
+        removedPersonasByUser: { '005target': ['support'] },
+        ledgerProvenance: [
+          { id: 'a0Lledger', userId: '005target', targetId: '0PSsupport', persona: 'support' },
+          { id: 'a0Lunscoped', userId: '005target', targetId: '0PSother' },
+        ],
+      });
+    });
+  }
+
+  for (const allPersonas of [false, true]) {
+    it(`revokes newly Active org assignments after an empty plan-time read (allPersonas: ${allPersonas})`, async () => {
+      const operation = stripOperation();
+      const corePlan = stripPlan(false);
+      sinon.stub(strip, 'plan').resolves(corePlan);
+      sinon.stub(strip, 'apply').resolves(corePlan.preview);
+      const connection = writeConnection();
+      connection.query.resolves({ records: [] });
+      connection.describe.withArgs(PERSONA_OBJECT).resolves({ name: PERSONA_OBJECT, fields: [] });
+      connection.query
+        .withArgs(sinon.match(`FROM ${PERSONA_OBJECT} WHERE`))
+        .resolves({ records: [persona('support')] });
+      const assignments = connection.query.withArgs(sinon.match(`FROM ${PERSONA_ASSIGNMENT_OBJECT} WHERE`));
+      assignments.onFirstCall().resolves({ records: [] });
+      assignments.onSecondCall().resolves({
+        records: [heldAssignmentRecord('a0AnewSupport'), heldAssignmentRecord('a0AnewOther', 'other')],
+      });
+      connection.describe.withArgs(PERSONA_ASSIGNMENT_OBJECT).resolves({
+        name: PERSONA_ASSIGNMENT_OBJECT,
+        fields: ['wdn_Status__c', 'wdn_Revoked_On__c', 'wdn_Revoked_By__c'].map((name) => ({ name })),
+      });
+      connection.describe.withArgs(WARDEN_RUN_OBJECT).resolves({
+        name: WARDEN_RUN_OBJECT,
+        fields: ['wdn_Mode__c', 'wdn_Source_System__c'].map((name) => ({ name })),
+      });
+      const updateAssignments = sinon.stub().resolves([{ success: true, id: 'a0AnewSupport' }]);
+      connection.sobject.withArgs(PERSONA_ASSIGNMENT_OBJECT).returns({ update: updateAssignments });
+      const ctx = context(tmpdir());
+      const plan = await operation.plan(
+        connection as never,
+        { ...stripOptions(), personaSource: 'org', personas: allPersonas ? [] : ['support'], allPersonas },
+        ctx
+      );
+
+      expect(plan.planned).to.deep.include({ heldAssignments: [], removedPersonasByUser: {} });
+      await operation.apply(connection as never, JSON.parse(JSON.stringify(plan)) as typeof plan, ctx);
+
+      sinon.assert.calledOnce(updateAssignments);
+      const rows = updateAssignments.firstCall.args[0] as Array<{ Id: string; wdn_Status__c: string }>;
+      expect(rows.map((row) => row.Id)).to.deep.equal(
+        allPersonas ? ['a0AnewSupport', 'a0AnewOther'] : ['a0AnewSupport']
+      );
+      expect(rows.every((row) => row.wdn_Status__c === 'Revoked')).to.equal(true);
+    });
+  }
+
   for (const scenario of [
     {
       title: 'writes persona revocation bookkeeping after a successful strip apply',
@@ -412,11 +530,27 @@ describe('sfd warden write operations', () => {
       notices: [],
     },
     {
+      title: 'revokes the new Active assignment instead of the assignment revoked since planning',
+      runFails: false,
+      hasPersona: true,
+      activeAssignmentId: 'a0Areplacement',
+      notices: [],
+    },
+    {
+      title: 'falls back to the planned assignment and warns when the Active assignment read fails',
+      runFails: false,
+      hasPersona: true,
+      readFails: true,
+      notices: [
+        'Could not read Warden persona assignments: assignment read failed. Using assignments from the strip plan.',
+      ],
+    },
+    {
       title: 'revokes the assignment but skips the ledger with one warning when the Revoke run fails',
       runFails: true,
       hasPersona: true,
       notices: [
-        'Revoke run could not be saved; skipped ledger revocation bookkeeping (the ledger guard requires wdn_Revoked_By_Run__c).',
+        'Revoke run could not be saved; skipped ledger revocation bookkeeping (the ledger guard requires wdn_Revoked_By_Run__c). Warden org run batch 1/1 write failed: Revoke run insert failed',
       ],
     },
     {
@@ -442,7 +576,13 @@ describe('sfd warden write operations', () => {
       if (scenario.runFails) createRun.rejects(new Error('Revoke run insert failed'));
       const updateAssignments = sinon.stub().resolves([{ success: true, id: 'a0Aassignment' }]);
       const updateLedger = sinon.stub().resolves([{ success: true, id: 'a0Lledger' }]);
+      const assignmentId = scenario.activeAssignmentId ?? 'a0Aassignment';
+      const query = sinon.stub().resolves({
+        records: [heldAssignmentRecord(assignmentId), heldAssignmentRecord('a0Aretained', 'retained')],
+      });
+      if (scenario.readFails) query.rejects(new Error('assignment read failed'));
       const connection = {
+        query,
         describe: sinon.stub().callsFake(async (objectName: string) => ({
           name: objectName,
           fields:
@@ -484,6 +624,13 @@ describe('sfd warden write operations', () => {
               persona: scenario.hasPersona ? 'support' : undefined,
               targetId: '0PSsupport',
             },
+            ...(scenario.hasPersona
+              ? [
+                  { id: 'a0Lretained', userId: '005target', persona: 'retained', targetId: '0PSsupport' },
+                  { id: 'a0LnotRemoved', userId: '005target', persona: 'support', targetId: '0PSother' },
+                  { id: 'a0LotherUser', userId: '005other', persona: 'support', targetId: '0PSsupport' },
+                ]
+              : []),
           ],
           removedPersonasByUser: { '005target': ['support'] },
         },
@@ -492,21 +639,30 @@ describe('sfd warden write operations', () => {
       const applyContext = context(mkdtempSync(join(tmpdir(), 'warden-sfd-strip-persona-')));
       await operation.apply(connection as never, JSON.parse(JSON.stringify(plan)) as typeof plan, applyContext);
 
+      expect(query.calledOnce).to.equal(true);
+      expect(query.firstCall.args[0]).to.include("WHERE wdn_User__c IN ('005target') AND wdn_Status__c = 'Active'");
       expect(createRun.calledOnce).to.equal(true);
+      sinon.assert.callOrder(query, createRun, updateAssignments);
+      expect(createRun.firstCall.args[0]).to.deep.equal([
+        { ['wdn_Mode__c']: 'Revoke', ['wdn_Source_System__c']: 'warden-cli' },
+      ]);
       expect(updateAssignments.calledOnce).to.equal(true);
       const assignmentRows = updateAssignments.firstCall.args[0] as Array<Record<string, unknown>>;
+      expect(assignmentRows).to.have.length(1);
       expect(assignmentRows[0]).to.deep.include({
-        Id: 'a0Aassignment',
+        Id: assignmentId,
         ['wdn_Status__c']: 'Revoked',
         ['wdn_Revoked_By__c']: '005operator',
       });
       expect(applyContext.notices).to.deep.equal(scenario.notices);
-      if (scenario.notices.length) {
+      if (scenario.runFails || !scenario.hasPersona) {
         expect(updateLedger.called).to.equal(false);
         return;
       }
       expect(updateLedger.calledOnce).to.equal(true);
+      sinon.assert.callOrder(updateAssignments, updateLedger);
       const ledgerRows = updateLedger.firstCall.args[0] as Array<Record<string, unknown>>;
+      expect(ledgerRows).to.have.length(1);
       expect(ledgerRows[0]).to.deep.include({
         Id: 'a0Lledger',
         ['wdn_Revoked_By_Run__c']: 'a0Rrun',
@@ -605,7 +761,7 @@ describe('sfd warden write operations', () => {
     const previewConnection = personaWriteConnection();
     sinon
       .stub(PersonaImport.prototype as unknown as Record<string, unknown>, 'parse')
-      .resolves({ flags: personaImportFlags(previewConnection, input, true) } as never);
+      .resolves({ flags: personaImportFlags(previewConnection, input, true) });
     expect(await PersonaImport.run(['--json'])).to.deep.equal(operationPlan.preview);
     expect(previewConnection.sobject.notCalled).to.equal(true);
 
@@ -615,7 +771,7 @@ describe('sfd warden write operations', () => {
     const commandConnection = personaWriteConnection();
     sinon
       .stub(PersonaImport.prototype as unknown as Record<string, unknown>, 'parse')
-      .resolves({ flags: personaImportFlags(commandConnection, input, false) } as never);
+      .resolves({ flags: personaImportFlags(commandConnection, input, false) });
     expect(await PersonaImport.run(['--json'])).to.deep.equal(operationResult);
     expect(operationPlan.effects).to.deep.equal(['org-write', 'destructive']);
     expect(applyConnection.remove.calledOnceWithExactly(['c01'])).to.equal(true);
@@ -690,7 +846,7 @@ describe('sfd warden write operation parity and safety', () => {
       const previewConnection = writeConnection();
       sinon
         .stub(command.prototype as unknown as Record<string, unknown>, 'parse')
-        .resolves({ flags: lifecycleFlags(previewConnection, true) } as never);
+        .resolves({ flags: lifecycleFlags(previewConnection, true) });
       expect(await command.run(['--json'])).to.deep.equal(plan.preview);
 
       sinon.restore();
@@ -703,7 +859,7 @@ describe('sfd warden write operation parity and safety', () => {
       expect(applyContext.failures).to.equal(0);
       sinon
         .stub(command.prototype as unknown as Record<string, unknown>, 'parse')
-        .resolves({ flags: lifecycleFlags(writeConnection(), false) } as never);
+        .resolves({ flags: lifecycleFlags(writeConnection(), false) });
       expect(await command.run(['--json'])).to.deep.equal(operationResult);
     });
 
@@ -744,7 +900,7 @@ describe('sfd warden write operation parity and safety', () => {
     const previewConnection = writeConnection();
     sinon
       .stub(UserProvision.prototype as unknown as Record<string, unknown>, 'parse')
-      .resolves({ flags: provisionFlags(previewConnection, join(directory, 'users.json'), true) } as never);
+      .resolves({ flags: provisionFlags(previewConnection, join(directory, 'users.json'), true) });
     expect(await UserProvision.run(['--json'])).to.deep.equal(plan.preview);
 
     sinon.restore();
@@ -761,7 +917,7 @@ describe('sfd warden write operation parity and safety', () => {
     expect(applyContext.failures).to.equal(0);
     sinon
       .stub(UserProvision.prototype as unknown as Record<string, unknown>, 'parse')
-      .resolves({ flags: provisionFlags(writeConnection(), join(directory, 'users.json'), false) } as never);
+      .resolves({ flags: provisionFlags(writeConnection(), join(directory, 'users.json'), false) });
     expect(await UserProvision.run(['--json'])).to.deep.equal(operationResult);
   });
 
@@ -867,10 +1023,11 @@ describe('sfd warden write operation parity and safety', () => {
     expect(applyContext.notices).to.deep.include('Warden org ledger batch 1/1 write failed: ledger unavailable');
   });
 
-  it('provision does not write ledger rows when core apply fails', async () => {
+  it('provision flushes captured grants before propagating a core apply failure', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'warden-sfd-provision-ledger-core-failure-'));
     writeFileSync(join(directory, 'users.json'), JSON.stringify({ users: [] }));
     const operation = writeOperation('warden.provision');
+    const assignmentCreate = sinon.stub().resolves([{ success: true, id: '0Pa-assignment' }]);
     const ledgerCreate = sinon.stub().resolves([{ success: true, id: 'a-ledger' }]);
     const conn = {
       describe: sinon
@@ -879,24 +1036,41 @@ describe('sfd warden write operation parity and safety', () => {
           objectName === 'wdn_Provisioned_Grant__c' ? { name: objectName, fields: [] } : { name: undefined, fields: [] }
         ),
       query: sinon.stub().resolves({ records: [] }),
-      sobject: sinon.stub().returns({ create: ledgerCreate }),
+      sobject: sinon.stub().callsFake((objectName: string) => ({
+        create: objectName === 'PermissionSetAssignment' ? assignmentCreate : ledgerCreate,
+      })),
     };
     sinon.stub(provision, 'plan').resolves(provisionPlan());
-    sinon.stub(provision, 'apply').rejects(new Error('core apply failed'));
+    const originalError = new Error('core apply failed');
+    sinon.stub(provision, 'apply').callsFake(async (connection) => {
+      await connection
+        .sobject('PermissionSetAssignment')
+        .create([{ AssigneeId: '005target', PermissionSetId: '0PS-support' }]);
+      throw originalError;
+    });
 
     const plan = await operation.plan(
       conn as never,
       { usersDef: 'users.json', personaSource: 'file' },
       context(directory)
     );
+    const applyContext = context(directory);
     try {
       const roundTrippedPlan = JSON.parse(JSON.stringify(plan)) as typeof plan;
-      await operation.apply(conn as never, roundTrippedPlan, context(directory));
+      await operation.apply(conn as never, roundTrippedPlan, applyContext);
       expect.fail('Expected apply to fail.');
     } catch (error) {
+      expect(error).to.equal(originalError);
       expect((error as { retryable?: string }).retryable).to.equal('unsafe');
+      expect(ledgerCreate.calledOnce).to.equal(true);
     }
-    expect(ledgerCreate.called).to.equal(false);
+    const ledgerRows = ledgerCreate.firstCall.args[0] as Array<Record<string, unknown>>;
+    expect(ledgerRows).to.have.length(1);
+    expect(ledgerRows[0]).to.include({ ['wdn_User__c']: '005target', ['wdn_Target_Id__c']: '0PS-support' });
+    expect(ledgerRows[0]).not.to.have.property('wdn_Persona__c');
+    expect(applyContext.notices).to.deep.equal([
+      'Warden org ledger persona attribution is unavailable because provisioning apply did not return a result.',
+    ]);
   });
 
   it('provision preserves persona provenance and reports unresolved personas after JSON round-tripping', async () => {
@@ -1017,7 +1191,7 @@ describe('sfd warden write operation parity and safety', () => {
     const previewConnection = writeConnection();
     sinon
       .stub(UserRestore.prototype as unknown as Record<string, unknown>, 'parse')
-      .resolves({ flags: restoreFlags(previewConnection, snapshot, true) } as never);
+      .resolves({ flags: restoreFlags(previewConnection, snapshot, true) });
     expect(await UserRestore.run(['--json'])).to.deep.equal(plan.preview);
 
     sinon.restore();
@@ -1030,7 +1204,7 @@ describe('sfd warden write operation parity and safety', () => {
     expect(applyContext.failures).to.equal(0);
     sinon
       .stub(UserRestore.prototype as unknown as Record<string, unknown>, 'parse')
-      .resolves({ flags: restoreFlags(writeConnection(), snapshot, false) } as never);
+      .resolves({ flags: restoreFlags(writeConnection(), snapshot, false) });
     expect(await UserRestore.run(['--json'])).to.deep.equal(operationResult);
   });
 
