@@ -34,6 +34,28 @@ sf org login web --alias myOrg
 
 The Warden VS Code extension runs these same commands from VS Code's sidebar and Command Palette. It needs this plugin installed, and it targets the same orgs as the CLI.
 
+## Install agent guidance
+
+With the Warden plugin installed, open a terminal in your project and run:
+
+```bash
+sf warden agents install
+```
+
+Setup uses the current directory. Run from another directory with `--directory`, and pass an agent ID and `--yes` for unattended setup:
+
+```bash
+sf warden agents install --directory "../Support Project" --agent codex --yes
+```
+
+Install Node.js 22.20 or later with npm and make `npx` available on PATH, including when you installed Salesforce CLI separately. npm needs access to the pinned skills package through its registry or cache. Setup requires no Salesforce org authorization.
+
+The command copies the version of the `warden` skill shipped with your plugin into the agent's project skill directory, such as `.agents/skills/warden/SKILL.md` for Codex or `.claude/skills/warden/SKILL.md` for Claude Code. Then it adds or refreshes Warden's block in the project's `AGENTS.md`. Rerun after upgrading Warden or after correcting a failed install or write. Fix malformed Warden markers or convert the file to UTF-8 if setup reports a validation error. If setup reports a skill installation failure, check the skills CLI output for any partial copies before retrying.
+
+The Warden skill covers both `sf warden` and `sfd warden` usage. For the companion CLI's own skill and project setup command, see [sfd agent guidance](sfd.md#install-agent-guidance).
+
+Warden pins Vercel's skills CLI to [1.11.0](https://github.com/vercel-labs/skills/releases/tag/v1.11.0).
+
 ## How the commands fit together
 
 Warden's commands fall into four groups.

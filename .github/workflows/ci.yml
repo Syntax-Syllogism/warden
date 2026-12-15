@@ -1,25 +1,41 @@
 # warden CI Pipeline
 #
-# Runs deterministic checks on every pull request and push to master.
+# Runs deterministic checks on every pull request to master (and on demand).
+# Push-to-master runs were dropped to save Actions minutes: squash merges
+# only land commits that already passed on the PR.
 # No Salesforce org credentials required (NUTs live separately).
 
 name: CI
 
 on:
-  push:
-    branches: ['master']
   pull_request:
     branches: ['master']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  choose-runner:
+    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@3c1bca650526784ca0c938acd132c75cc89bdeb5 # workflows/v2
+    secrets:
+      RUNNER_CHECK_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
+
   ci:
     name: CI (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ matrix.os }}
+    needs: choose-runner
+    # Linux leg: shared choose-runner picks self-hosted or ubuntu-latest. A non-empty JSON array is truthy, so other OS legs fall through to matrix.os.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [22, 24]
+        # Windows runners bill at 2x; one Node version is enough there.
+        exclude:
+          - os: windows-latest
+            node: 24
 
     steps:
       - name: Checkout repository

@@ -7,4 +7,5 @@ export const GRANT_TYPE = {
   Queue: 'Queue',
 } as const;
 export const GRANT_TYPES = Object.values(GRANT_TYPE);
+export const ITEM_CATEGORY = { ...GRANT_TYPE, User: 'User', Related: 'Related' } as const;
 export const ITEM_STATUS = { Planned: 'Planned', Applied: 'Applied', Failed: 'Failed' } as const;

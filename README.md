@@ -80,4 +80,6 @@ Report problems at <https://github.com/Syntax-Syllogism/warden/issues>. Report s
 
 ## Commands
 
+Run `sf warden agents install --agent codex --yes` in your project to add a managed block to `AGENTS.md` and install the bundled `warden` skill. See [agent setup](docs/getting-started.md#install-agent-guidance) for prerequisites, interactive setup and choosing another project directory.
+
 Every command, flag and example is in the [CLI reference](docs/cli-reference.md). Run any command with `--help` for the same text.

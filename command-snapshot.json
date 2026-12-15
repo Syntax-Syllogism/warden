@@ -21,6 +21,14 @@
   },
   {
     "alias": [],
+    "command": "warden:agents:install",
+    "flagAliases": [],
+    "flagChars": [],
+    "flags": ["agent", "directory", "flags-dir", "json", "yes"],
+    "plugin": "@syntax-syllogism/warden"
+  },
+  {
+    "alias": [],
     "command": "warden:diff",
     "flagAliases": [],
     "flagChars": ["i", "o"],

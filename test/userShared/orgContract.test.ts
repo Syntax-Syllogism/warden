@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'chai';
 import { CLI_CONTRACT_USAGE, CLI_PICKLIST_USAGE } from '../../src/userShared/orgContract.js';
+import { WARDEN_ITEM_OBJECT } from '../../src/userShared/orgWrites.js';
 
 type ContractObject = {
   fields: Record<string, { referenceTo?: string; values?: string[] }>;
@@ -22,6 +23,14 @@ const membersOf = (object: ContractObject): string[] => [
   // Salesforce parent traversal uses the lookup field's API name with the __r suffix.
   ...Object.entries(object.fields).flatMap(([name, field]) => (field.referenceTo ? [name.replace(/__c$/, '__r')] : [])),
 ];
+
+const missingPicklistValues = (objects: Record<string, ContractObject>): string[] =>
+  Object.entries(CLI_PICKLIST_USAGE).flatMap(([object, fields]) =>
+    Object.entries(fields).flatMap(([field, usedValues]) => {
+      const pinnedValues = objects[object]?.fields[field]?.values ?? [];
+      return usedValues.filter((value) => !pinnedValues.includes(value)).map((value) => `${object}.${field}: ${value}`);
+    })
+  );
 
 describe('warden-base contract', () => {
   const contract = JSON.parse(
@@ -49,12 +58,17 @@ describe('warden-base contract', () => {
   });
 
   it('uses only picklist values the pinned contract defines', () => {
-    for (const [object, fields] of Object.entries(CLI_PICKLIST_USAGE)) {
-      for (const [field, values] of Object.entries(fields)) {
-        const pinnedValues = contract.objects[object]?.fields[field]?.values;
-        expect(pinnedValues, `${object}.${field}`).to.include.members(values);
-      }
-    }
+    expect(missingPicklistValues(contract.objects)).to.deep.equal([]);
+  });
+
+  it('reports a missing Related category and accepts extra base categories', () => {
+    const objects = structuredClone(contract.objects);
+    const category = objects[WARDEN_ITEM_OBJECT].fields.wdn_Category__c;
+    category.values = category.values?.filter((value) => value !== 'Related');
+    expect(missingPicklistValues(objects)).to.deep.equal([`${WARDEN_ITEM_OBJECT}.wdn_Category__c: Related`]);
+
+    category.values?.push('Related', 'Persona Assignment', 'Permission Set License');
+    expect(missingPicklistValues(objects)).to.deep.equal([]);
   });
 
   it('lists every package API name used by the CLI', () => {

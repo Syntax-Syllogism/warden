@@ -3599,10 +3599,13 @@ describe('warden user provision command', () => {
         expect(csv.split('\n')[0]).to.equal(provisionCsvHeader);
         expect(csv).to.include(`contact before Contact ${action}`);
         expect(renderProvisionHuman(result)).to.include(`before Contact ${action}`);
-        const item = payloads(conn.sobjectMap[WARDEN_ITEM_OBJECT].create).find(
-          (row) => row.wdn_Detail__c === `contact before Contact ${action}`
-        );
-        expect(item).to.include({ wdn_Action__c: 'related', wdn_Category__c: 'Contact' });
+        const items = payloads(conn.sobjectMap[WARDEN_ITEM_OBJECT].create);
+        expect(items.find((row) => row.wdn_Detail__c === 'Contact contact before created')).to.include({
+          wdn_Action__c: 'related',
+          wdn_Category__c: 'Related',
+        });
+        const item = items.find((row) => row.wdn_Detail__c === `Contact contact before ${action}`);
+        expect(item).to.include({ wdn_Action__c: 'related', wdn_Category__c: 'Related' });
         if (deleteFails) {
           expect(related[1].error).to.include('Delete blocked');
           expect(csv).to.include('Delete blocked');

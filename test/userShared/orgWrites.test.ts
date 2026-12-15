@@ -2,11 +2,13 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { provision, type ProvisionPlan } from '@syntax-syllogism/warden-core';
+import { ITEM_CATEGORY } from '../../src/userShared/orgPicklists.js';
 import { applyProvisionWithAudit } from '../../src/userShared/provisionLedger.js';
 import {
   bestEffortOrgWrite,
   buildLedgerRows,
   buildProvenance,
+  buildReconciliationItems,
   captureProvisioningWrites,
   describeObjectFields,
   detectConnectedPackage,
@@ -23,6 +25,64 @@ import {
 
 describe('connected org writes', () => {
   afterEach(() => sinon.restore());
+
+  it('writes only vocabulary categories for actions, related results, errors, and empty rows', () => {
+    const user = {
+      key: 'Username:person@example.test',
+      personas: [],
+      matchedBy: null,
+      matchValue: null,
+      matched: false,
+      status: 'created',
+      actions: [],
+      errors: [],
+    } as const;
+    const items = buildReconciliationItems(
+      {
+        summary: { total: 2, created: 2, updated: 0, failed: 0, warnings: 0 },
+        users: [
+          {
+            ...user,
+            personas: [],
+            actions: [
+              'assignedPermissionSetGroup',
+              'assignedPermissionSet',
+              'addedPublicGroupMember',
+              'addedQueueMember',
+              'created',
+            ],
+            relatedRecords: [
+              { sobject: 'Contact', relationship: 'contact', phase: 'before', action: 'created', status: 'applied' },
+              {
+                sobject: 'Contact',
+                relationship: 'a'.repeat(32_768),
+                phase: 'after',
+                action: 'created',
+                status: 'applied',
+              },
+            ],
+            errors: ['An error occurred'],
+          },
+          { ...user, key: 'Username:empty@example.test', personas: [], actions: [], errors: [] },
+        ],
+      },
+      'a-run'
+    );
+
+    expect(items.map((item) => item.wdn_Category__c)).to.deep.equal([
+      ITEM_CATEGORY.PermissionSetGroup,
+      ITEM_CATEGORY.PermissionSet,
+      ITEM_CATEGORY.PublicGroup,
+      ITEM_CATEGORY.Queue,
+      ITEM_CATEGORY.User,
+      ITEM_CATEGORY.Related,
+      ITEM_CATEGORY.Related,
+      ITEM_CATEGORY.User,
+      ITEM_CATEGORY.User,
+    ]);
+    expect(items[5].wdn_Detail__c).to.equal('Contact contact before created');
+    expect(items[6].wdn_Detail__c).to.equal(`Contact ${'a'.repeat(32_760)}`);
+  });
 
   it('detects the package through empty-namespace object describes', async () => {
     expect(WARDEN_LEDGER_OBJECT).to.equal('wdn_Provisioned_Grant__c');

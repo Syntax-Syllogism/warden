@@ -147,9 +147,79 @@ fixture without an org:
 - Each value in `CLI_PICKLIST_USAGE` (same file) must appear in the fixture's
   `values` for that field. The picklist constants live in
   `src/userShared/orgPicklists.ts` (`RUN_MODE`, `ASSIGNMENT_STATUS`,
-  `GRANT_TYPE`, `ITEM_STATUS`). Use them instead of string literals for
-  picklist values the CLI writes or filters on, and add any new picklist field
-  to `CLI_PICKLIST_USAGE`.
+  `GRANT_TYPE`, `ITEM_CATEGORY`, `ITEM_STATUS`). Use them instead of string
+  literals for picklist values the CLI writes or filters on, and add any new
+  picklist field to `CLI_PICKLIST_USAGE`.
 
 A failure here means either the fixture needs a refresh, or the CLI is using a
 name or picklist value warden-base doesn't define.
+
+## Agent guidance install
+
+The Warden plugin ships `sf warden agents install`
+(`src/commands/warden/agents/install.ts`) for both `sf warden` and `sfd warden`
+users. The companion CLI ships its own installer and skill. See
+[sfd setup](../sfd.md#install-agent-guidance). Warden setup needs no org:
+
+1. Resolves `--directory` (default: the current directory) with `realpath` and
+   checks that it is a directory. It reads the project's `AGENTS.md` and
+   prepares the new text in memory, so malformed input fails before any process
+   starts. Implementation: `prepareInstructions` in `src/agents/instructions.ts`.
+2. Runs the skills installer through `installSkill` in `src/agents/skills.ts`.
+3. Writes the prepared `AGENTS.md`. If step 2 fails, the file is untouched. If
+   step 3 fails after the skill is installed, the error says so, and a rerun
+   finishes the job.
+
+Managed block details (`src/agents/instructions.ts`):
+
+- The block runs from `<!-- warden:agents:start -->` to
+  `<!-- warden:agents:end -->`. It is appended when absent and only its
+  contents are replaced when present. Surrounding text, line endings (LF or
+  CRLF), a leading BOM, and file mode are preserved.
+- Setup rejects an unpaired, duplicate, or misordered marker pair, and a file
+  that is not valid UTF-8, with an error that says how to repair it. It also
+  rejects a path that is not a regular file, so a symlinked `AGENTS.md` is
+  rejected rather than followed. The read uses `O_NOFOLLOW` where the platform
+  supports it.
+- The write goes to a temporary file in the same directory and is renamed into
+  place. Before the rename, setup re-reads the file. If an edit made during the
+  skill install changed it, setup re-renders the block against the current text.
+  If the file changes again during that step, setup fails and asks for a retry.
+- The block's text is the `instructions` array in `src/agents/instructions.ts`.
+  Keep it short. Detailed workflows belong in the skill.
+
+Skill installer details (`src/agents/skills.ts`):
+
+- The skill source is the package's `skills/` directory, resolved from
+  `import.meta.url`. `package.json` lists `/skills` in `files`, so the
+  installed plugin ships it.
+- Setup runs `npx --yes skills@<skillsVersion> add <skill source> --skill warden
+  --project --copy --no-lockfile --no-gitignore --no-config --no-telemetry`
+  with the project directory as its working directory. It adds `--agent` and
+  `--yes` when given. `--copy` keeps the skill working after the plugin moves
+  or is uninstalled. `--no-lockfile` and `--no-gitignore` keep the install's
+  machine-specific paths out of project lockfiles and `.gitignore`.
+- `--agent` is checked for shape only (`[a-z0-9][a-z0-9-]*` or `*`). The pinned
+  skills CLI decides which agent IDs exist.
+- Success requires exit code 0 and the CLI's `Installed 1 skill` summary. The
+  pinned CLI exits 0 when a terminal user declines a prompt, so cancellation is
+  detected from its `Installation cancelled` line. Interrupts and a missing
+  `npx` produce their own errors.
+- On Windows, setup starts npm's `npx-cli.js` directly, found next to `npx.cmd`
+  on `PATH`, so arguments avoid `cmd.exe` parsing.
+
+Pinning and updating the skills CLI:
+
+- The version is `skillsVersion` in `src/agents/skills.ts`.
+- To update it, first confirm that the new version still supports the flags
+  listed above. Then smoke-test the packaged plugin in a disposable project,
+  checking the copied skill, a rerun, interactive cancellation, and that no
+  skill lockfile or `.gitignore` changed.
+- `skills/warden/SKILL.md` gives agents task examples. When a command's flags
+  change, update its examples in the same change. No test compares the skill
+  with the CLI reference, so review it by hand.
+
+Tests: `test/commands/warden/agents-install.test.ts` stubs `npx` and covers help
+without org access, fresh and repeat installs with spaces in the path, CRLF and
+edits made during install, invalid input and malformed markers, cancellation and
+failure, and a write failure after the skill install.

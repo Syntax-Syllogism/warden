@@ -1,5 +1,5 @@
 /* eslint-disable camelcase */
-import { ASSIGNMENT_STATUS, GRANT_TYPES, ITEM_STATUS, RUN_MODE } from './orgPicklists.js';
+import { ASSIGNMENT_STATUS, GRANT_TYPES, ITEM_CATEGORY, ITEM_STATUS, RUN_MODE } from './orgPicklists.js';
 import { WARDEN_ITEM_OBJECT, WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgWrites.js';
 import {
   COMPONENT_PERSONA_FIELD,
@@ -70,5 +70,8 @@ export const CLI_PICKLIST_USAGE: Record<string, Record<string, readonly string[]
   [PERSONA_ASSIGNMENT_OBJECT]: { [PERSONA_ASSIGNMENT_STATUS_FIELD]: Object.values(ASSIGNMENT_STATUS) },
   [WARDEN_LEDGER_OBJECT]: { wdn_Type__c: GRANT_TYPES },
   [PERSONA_COMPONENT_OBJECT]: { [COMPONENT_TYPE_FIELD]: GRANT_TYPES },
-  [WARDEN_ITEM_OBJECT]: { wdn_Status__c: Object.values(ITEM_STATUS) },
+  [WARDEN_ITEM_OBJECT]: {
+    wdn_Category__c: Object.values(ITEM_CATEGORY),
+    wdn_Status__c: Object.values(ITEM_STATUS),
+  },
 };

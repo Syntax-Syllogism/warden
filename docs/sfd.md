@@ -5,7 +5,22 @@ description: Run Warden's repeated reads and plan-gated writes through the warm 
 
 # sfd operations
 
-This page is for people who already use [`sfd`](https://github.com/Syntax-Syllogism/sfd), a Salesforce CLI front end that keeps a warm local daemon running so repeated commands start fast. You don't need `sfd` to use Warden. Everything here is also available through `sf warden`.
+This page is for people who already use [`sfd`](https://github.com/Syntax-Syllogism/sfd), a Salesforce CLI front end that keeps a warm local daemon running so repeated commands start fast. You don't need `sfd` to use Warden.
+
+## Install agent guidance
+
+With a version of sfd that includes `agents install`, run both setup commands from your target project directory:
+
+```sh
+sfd agents install --agent codex --yes
+sf warden agents install --agent codex --yes
+```
+
+`sfd agents install` installs the `sfd` skill and updates sfd's block in `AGENTS.md`. Run it from the project root if the project contains `sfdx-project.json`, since sfd looks for that file in the current directory and its parents. See the [sfd setup documentation](https://github.com/Syntax-Syllogism/sfd/blob/HEAD/docs/agents-snippet.md).
+
+`sf warden agents install` installs the `warden` skill, which covers `sf warden` and `sfd warden` commands, and updates Warden's block in `AGENTS.md`. See [Warden setup and prerequisites](getting-started.md#install-agent-guidance).
+
+## Run Warden commands
 
 Warden exposes its repeated read commands to the warm `sfd` daemon:
 

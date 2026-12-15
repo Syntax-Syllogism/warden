@@ -2,13 +2,26 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+### Added
+
+- New `sf warden agents install` command sets up AGENTS.md guidance and the warden skill
+
+### Changed
+
+- Related-record reconciliation items now use Category `Related` and start Detail with the SObject API name. Update reports that filter Category by SObject, such as `Contact`, to filter Category by `Related` and Detail by the SObject prefix
+- The warden-base contract fixture now includes the Item picklists from warden-base PR #46 and checks the Category values Warden writes
+
 ## [0.11.7] - 2026-12-10
 
 ### Changed
+
 - `strip` apply now re-checks which persona assignments are still Active before revoking them, and falls back to the assignments from the confirmed plan if that read fails
 - Warden now requires Node.js 22 or later
 
 ### Fixed
+
 - `provision` now writes its org audit records (ledger, run, and item entries) when applying changes fails partway through
 
 ## [0.11.6] - 2026-12-09
@@ -39,9 +52,11 @@
 ## [0.11.2] - 2026-11-23
 
 ### Changed
+
 - Clarified in the documentation how the three Warden products relate and what the warden-base org package provides
 
 ### Security
+
 - Resolved open Dependabot security alerts in project dependencies
 
 ## [0.11.1] - 2026-11-17
@@ -69,12 +84,14 @@
 ## [0.10.0] - 2026-11-09
 
 ### Added
+
 - Added `sfd` operations for the Warden read commands
 - Added `sfd` operations for the Warden write commands
 - Added failed-user reporting to `sfd` operations for the Warden write commands
 - Added `--persona` and `--all-personas` flags to `strip` for persona-scoped removal
 
 ### Changed
+
 - Upgraded the underlying Warden core library to 0.7.0 and the Salesforce core libraries to the v9 stack
 
 ## [0.9.0] - 2026-10-02

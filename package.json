@@ -1,7 +1,7 @@
 {
   "name": "@syntax-syllogism/warden",
   "description": "a sf cli plugin for user lifecycle administration",
-  "version": "0.11.7",
+  "version": "0.12.0",
   "packageManager": "yarn@1.22.22",
   "repository": {
     "type": "git",
@@ -16,7 +16,7 @@
     "@oclif/core": "^5",
     "@salesforce/core": "^9",
     "@salesforce/sf-plugins-core": "^13",
-    "@syntax-syllogism/warden-core": "^0.8.0",
+    "@syntax-syllogism/warden-core": "^0.8.1",
     "zod": "^4"
   },
   "devDependencies": {
@@ -61,6 +61,7 @@
   "files": [
     "/lib",
     "/messages",
+    "/skills",
     "/oclif.manifest.json",
     "/oclif.lock",
     "/cli.json",
