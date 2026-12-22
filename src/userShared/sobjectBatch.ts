@@ -2,6 +2,19 @@ import type { Connection } from '@salesforce/core';
 
 export type JsonRecord = Record<string, unknown>;
 export type SaveResult = { success?: boolean; id?: string; errors?: unknown[] };
+export type SaveBatchFailure = {
+  record: unknown;
+  result: SaveResult;
+  errors: unknown[];
+};
+
+export class SaveBatchError extends Error {
+  public constructor(message: string, public readonly failures: SaveBatchFailure[], options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SaveBatchError';
+  }
+}
+
 export const COLLECTION_BATCH_SIZE = 200;
 
 export const asArray = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
@@ -17,12 +30,14 @@ export const chunk = <T>(items: readonly T[], size = COLLECTION_BATCH_SIZE): T[]
 export const bestEffortOrgWrite = async <T>(
   operation: () => Promise<T>,
   warn: (message: string) => void,
-  label: string
+  label: string,
+  onError?: (error: unknown) => Promise<void> | void
 ): Promise<T | undefined> => {
   try {
     return await operation();
   } catch (error) {
     warn(`Warden org ${label} write failed: ${error instanceof Error ? error.message : String(error)}`);
+    if (onError) await onError(error);
     return undefined;
   }
 };
@@ -31,7 +46,15 @@ export type BatchFailureMode = 'warn' | 'throw';
 
 type BatchOptions = {
   label: string;
-} & ({ failureMode?: 'warn'; warn: (message: string) => void } | { failureMode: 'throw' });
+} & (
+  | {
+      failureMode?: 'warn';
+      warn: (message: string) => void;
+      onFailures?: (failures: SaveBatchFailure[], label: string) => Promise<void> | void;
+      onError?: (error: unknown, label: string) => Promise<void> | void;
+    }
+  | { failureMode: 'throw' }
+);
 
 export const saveCollectionBatches = async <T>(
   records: readonly T[],
@@ -46,20 +69,32 @@ export const saveCollectionBatches = async <T>(
     const result =
       options.failureMode === 'throw'
         ? await save(batch)
-        : await bestEffortOrgWrite(() => save(batch), options.warn, label);
+        : await bestEffortOrgWrite(
+            () => save(batch),
+            options.warn,
+            label,
+            options.onError ? (error): Promise<void> | void => options.onError?.(error, label) : undefined
+          );
     /* eslint-enable no-await-in-loop */
     if (!result) continue;
     const results = asArray(result);
+    const failures: SaveBatchFailure[] = results.flatMap((item, itemIndex) =>
+      item.success !== true ? [{ record: batch[itemIndex], result: item, errors: item.errors ?? [item] }] : []
+    );
     if (options.failureMode === 'throw') {
-      const errors = results.flatMap((item) => (item.success === false ? item.errors ?? [item] : []));
-      if (errors.length > 0) throw new Error(`${options.label} failed: ${JSON.stringify(errors)}`);
+      const strictFailures = failures.filter((failure) => failure.result.success === false);
+      if (strictFailures.length > 0) {
+        const errors = strictFailures.flatMap((failure) => failure.errors);
+        throw new SaveBatchError(`${options.label} failed: ${JSON.stringify(errors)}`, strictFailures);
+      }
     } else {
       if (results.length !== batch.length) {
         options.warn(`Warden org ${label} returned ${results.length} result(s) for ${batch.length} record(s).`);
       }
-      const failures = results.filter((item) => item.success !== true);
       if (failures.length > 0) {
         options.warn(`Warden org ${label} returned ${failures.length} failed record(s).`);
+        // eslint-disable-next-line no-await-in-loop
+        if (options.onFailures) await options.onFailures(failures, label);
       }
     }
     allResults.push(...results);
@@ -72,7 +107,13 @@ export const saveBatches = async (
   objectName: string,
   operation: 'create' | 'update',
   records: JsonRecord[],
-  options: { warn: (message: string) => void; label: string; failureMode?: BatchFailureMode }
+  options: {
+    warn: (message: string) => void;
+    label: string;
+    failureMode?: BatchFailureMode;
+    onFailures?: (failures: SaveBatchFailure[], label: string) => Promise<void> | void;
+    onError?: (error: unknown, label: string) => Promise<void> | void;
+  }
 ): Promise<SaveResult[] | undefined> => {
   const results = await saveCollectionBatches(
     records,
@@ -80,7 +121,7 @@ export const saveBatches = async (
       connection.sobject(objectName)[operation](batch as Array<JsonRecord & { Id: string }>, { allOrNone: false }),
     options.failureMode === 'throw'
       ? { label: options.label, failureMode: 'throw' }
-      : { label: options.label, warn: options.warn }
+      : { label: options.label, warn: options.warn, onFailures: options.onFailures, onError: options.onError }
   );
   return records.length === 0 || results.some((result) => result.success === true) ? results : undefined;
 };

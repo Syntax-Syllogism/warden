@@ -20,6 +20,7 @@ import {
   type StripPlan,
 } from '@syntax-syllogism/warden-core';
 import UserFreeze from '../../src/commands/warden/freeze.js';
+import PersonaDiffCommand from '../../src/commands/warden/persona/diff.js';
 import PersonaImport from '../../src/commands/warden/persona/import.js';
 import UserProvision from '../../src/commands/warden/provision.js';
 import UserRestore from '../../src/commands/warden/restore.js';
@@ -37,6 +38,7 @@ import {
 import { WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from '../../src/userShared/orgWrites.js';
 import type { Effect, OperationContext, WriteOperation } from '../../src/sfd/contract.js';
 import operations from '../../src/sfd/operations.js';
+import { installedWardenBaseTooling } from '../fixtures/wardenBaseTooling.js';
 
 type FailureContext = OperationContext & { failures?: number; notices: string[] };
 
@@ -74,28 +76,33 @@ const personaConnection = (personas: Array<Record<string, unknown>>) => ({
   sobject: sinon.spy(),
 });
 
-const personaWriteConnection = () => {
-  const remove = sinon.stub().resolves({ success: true, id: 'c01' });
+const personaComponentConnection = (components: Array<Record<string, unknown>>) => {
+  const create = sinon
+    .stub()
+    .callsFake(async (records: unknown[]) => records.map((_, index) => ({ success: true, id: `c-new-${index}` })));
+  const remove = sinon.stub().callsFake(async (ids: string[]) => ids.map((id) => ({ success: true, id })));
   const sobject = sinon.stub();
   sobject.withArgs(PERSONA_OBJECT).returns({ upsert: sinon.stub().resolves({ success: true, id: 'a01' }) });
-  sobject.withArgs(PERSONA_COMPONENT_OBJECT).returns({ create: sinon.stub(), delete: remove });
+  sobject.withArgs(PERSONA_COMPONENT_OBJECT).returns({ create, delete: remove });
   return {
     query: sinon.stub().callsFake(async (soql: string) => ({
-      records: soql.includes('FROM wdn_Persona__c')
-        ? [persona('support')]
-        : [
-            {
-              Id: 'c01',
-              [COMPONENT_PERSONA_FIELD]: 'a01',
-              [COMPONENT_TYPE_FIELD]: 'Permission Set',
-              [COMPONENT_REFERENCE_FIELD]: 'Legacy_Read',
-            },
-          ],
+      records: soql.includes('FROM wdn_Persona__c') ? [persona('support')] : components,
     })),
     sobject,
+    create,
     remove,
   };
 };
+
+const personaWriteConnection = () =>
+  personaComponentConnection([
+    {
+      Id: 'c01',
+      [COMPONENT_PERSONA_FIELD]: 'a01',
+      [COMPONENT_TYPE_FIELD]: 'Permission Set',
+      [COMPONENT_REFERENCE_FIELD]: 'Legacy_Read',
+    },
+  ]);
 
 const persona = (apiName: string): Record<string, unknown> => ({
   Id: 'a01',
@@ -583,6 +590,7 @@ describe('sfd warden write operations', () => {
       if (scenario.readFails) query.rejects(new Error('assignment read failed'));
       const connection = {
         query,
+        tooling: installedWardenBaseTooling,
         describe: sinon.stub().callsFake(async (objectName: string) => ({
           name: objectName,
           fields:
@@ -776,6 +784,117 @@ describe('sfd warden write operations', () => {
     expect(operationPlan.effects).to.deep.equal(['org-write', 'destructive']);
     expect(applyConnection.remove.calledOnceWithExactly(['c01'])).to.equal(true);
     expect(commandConnection.remove.calledOnceWithExactly(['c01'])).to.equal(true);
+  });
+
+  it('aligns persona diff, dry-run, sfd plan effects, and apply for normalized component keys', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'warden-sfd-persona-normalized-'));
+    const input = join(directory, 'personas.json');
+    const operation = personaImportOperation();
+    const diffOperation = operations.operations.find((candidate) => candidate.descriptor.id === 'warden.persona-diff');
+    if (diffOperation?.kind !== 'read') throw new Error('Missing read operation warden.persona-diff');
+
+    // Case 1: case/whitespace-only variant and repeated reference with lowercase org type.
+    const existingLowercase = [
+      {
+        Id: 'c01',
+        [COMPONENT_PERSONA_FIELD]: 'a01',
+        [COMPONENT_TYPE_FIELD]: 'permission set',
+        [COMPONENT_REFERENCE_FIELD]: 'Ops_Read',
+      },
+    ];
+    writeFileSync(input, JSON.stringify({ personas: { support: { permissionSets: ['  ops_read  ', 'OPS_READ'] } } }));
+
+    const noOpPlan = await operation.plan(
+      personaComponentConnection(existingLowercase) as never,
+      { input: 'personas.json', prune: true },
+      context(directory)
+    );
+    expect(noOpPlan.effects).to.deep.equal([]);
+    expect(noOpPlan.preview).to.deep.equal({ added: [], removed: [], changed: [] });
+    expect(
+      await (
+        diffOperation as unknown as {
+          run: (conn: unknown, options: { input: string }, ctx: FailureContext) => Promise<PersonaDiff>;
+        }
+      ).run(personaComponentConnection(existingLowercase), { input: 'personas.json' }, context(directory))
+    ).to.deep.equal(noOpPlan.preview);
+
+    const diffConn = personaComponentConnection(existingLowercase);
+    sinon.stub(PersonaDiffCommand.prototype as unknown as Record<string, unknown>, 'parse').resolves({
+      flags: { 'target-org': { getConnection: () => diffConn }, input, 'api-version': undefined },
+    });
+    expect(await PersonaDiffCommand.run(['--json'])).to.deep.equal(noOpPlan.preview);
+    sinon.restore();
+
+    const dryRunConn = personaComponentConnection(existingLowercase);
+    sinon
+      .stub(PersonaImport.prototype as unknown as Record<string, unknown>, 'parse')
+      .resolves({ flags: personaImportFlags(dryRunConn, input, true) });
+    expect(await PersonaImport.run(['--json'])).to.deep.equal(noOpPlan.preview);
+    expect(dryRunConn.sobject.notCalled).to.equal(true);
+    sinon.restore();
+
+    const noOpApplyConn = personaComponentConnection(existingLowercase);
+    const noOpApplyResult = await operation.apply(noOpApplyConn as never, noOpPlan, context(directory));
+    expect(noOpApplyResult).to.deep.equal({ personas: 1, components: 1, prunedComponents: 0 });
+    expect(noOpApplyConn.create.notCalled).to.equal(true);
+    expect(noOpApplyConn.remove.notCalled).to.equal(true);
+
+    // Case 2: adding a component alongside a case/whitespace variant is non-destructive when pruning.
+    writeFileSync(input, JSON.stringify({ personas: { support: { permissionSets: ['  ops_read  ', 'New_Perm'] } } }));
+    const addPlan = await operation.plan(
+      personaComponentConnection(existingLowercase) as never,
+      { input: 'personas.json', prune: true },
+      context(directory)
+    );
+    expect(addPlan.effects).to.deep.equal(['org-write']);
+    expect(addPlan.preview.changed).to.have.length(1);
+    expect(addPlan.preview.changed[0].before.permissionSets).to.deep.equal(['Ops_Read']);
+    expect(addPlan.preview.changed[0].after.permissionSets).to.deep.equal(['  ops_read  ', 'New_Perm']);
+
+    const addDryRunConn = personaComponentConnection(existingLowercase);
+    sinon
+      .stub(PersonaImport.prototype as unknown as Record<string, unknown>, 'parse')
+      .resolves({ flags: personaImportFlags(addDryRunConn, input, true) });
+    expect(await PersonaImport.run(['--json'])).to.deep.equal(addPlan.preview);
+    sinon.restore();
+
+    const addApplyConn = personaComponentConnection(existingLowercase);
+    const addApplyResult = await operation.apply(addApplyConn as never, addPlan, context(directory));
+    expect(addApplyResult).to.deep.equal({ personas: 1, components: 2, prunedComponents: 0 });
+    expect(
+      addApplyConn.create.calledOnceWithExactly([
+        {
+          [COMPONENT_PERSONA_FIELD]: 'a01',
+          [COMPONENT_TYPE_FIELD]: 'Permission Set',
+          [COMPONENT_REFERENCE_FIELD]: 'New_Perm',
+        },
+      ])
+    ).to.equal(true);
+    expect(addApplyConn.remove.notCalled).to.equal(true);
+
+    // Case 3: moving the same reference to a different component type IS destructive when pruning.
+    writeFileSync(input, JSON.stringify({ personas: { support: { queues: ['ops_read'] } } }));
+    const moveTypePlan = await operation.plan(
+      personaComponentConnection(existingLowercase) as never,
+      { input: 'personas.json', prune: true },
+      context(directory)
+    );
+    expect(moveTypePlan.effects).to.deep.equal(['org-write', 'destructive']);
+
+    const moveTypeApplyConn = personaComponentConnection(existingLowercase);
+    const moveTypeApplyResult = await operation.apply(moveTypeApplyConn as never, moveTypePlan, context(directory));
+    expect(moveTypeApplyResult).to.deep.equal({ personas: 1, components: 1, prunedComponents: 1 });
+    expect(
+      moveTypeApplyConn.create.calledOnceWithExactly([
+        {
+          [COMPONENT_PERSONA_FIELD]: 'a01',
+          [COMPONENT_TYPE_FIELD]: 'Queue',
+          [COMPONENT_REFERENCE_FIELD]: 'ops_read',
+        },
+      ])
+    ).to.equal(true);
+    expect(moveTypeApplyConn.remove.calledOnceWithExactly(['c01'])).to.equal(true);
   });
 });
 
@@ -1030,6 +1149,7 @@ describe('sfd warden write operation parity and safety', () => {
     const assignmentCreate = sinon.stub().resolves([{ success: true, id: '0Pa-assignment' }]);
     const ledgerCreate = sinon.stub().resolves([{ success: true, id: 'a-ledger' }]);
     const conn = {
+      tooling: installedWardenBaseTooling,
       describe: sinon
         .stub()
         .callsFake(async (objectName: string) =>

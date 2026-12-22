@@ -11,9 +11,10 @@ jobs:
     # The release branch is pushed to both the private origin and the public
     # mirror, so the repository must be checked as well as the ref.
     if: github.repository == 'Syntax-Syllogism/warden' && github.ref == 'refs/heads/release'
-    uses: Syntax-Syllogism/workflows/.github/workflows/docs-publish.yml@workflows/v1
+    uses: Syntax-Syllogism/workflows/.github/workflows/docs-publish.yml@workflows/v3
     with:
       tool_slug: 'warden'
       public_repo: 'Syntax-Syllogism/warden'
       site_repo: 'Syntax-Syllogism/Syntax-Syllogism.github.io'
-    secrets: inherit
+    secrets:
+      SITE_PAGES_TOKEN: ${{ secrets.SITE_PAGES_TOKEN }}

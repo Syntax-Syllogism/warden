@@ -43,6 +43,7 @@ import {
 } from '../../userShared/prompting.js';
 import { rethrowLegacyPersonaDefinitionError, WardenCommand } from '../../wardenCommand.js';
 import { applyProvisionWithAudit, insufficientLicenseError } from '../../userShared/provisionLedger.js';
+import { createBaseVersionCheck } from '../../userShared/basePackageVersion.js';
 
 Messages.importMessagesDirectoryFromMetaUrl(import.meta.url);
 const messages = Messages.loadMessages('@syntax-syllogism/warden', 'warden.provision');
@@ -218,7 +219,9 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
       await this.acknowledgeWarnings(plan.warnings, flags['no-prompt'] || Boolean(flags.interactive));
     }
     let runId: string | undefined;
+    const checkBaseVersion = createBaseVersionCheck(conn, (message) => this.warn(message));
     if (logToOrg && connectedPackage?.runAvailable) {
+      await checkBaseVersion();
       const provenance = buildProvenance({
         definitionPath: flags['personas-def'] ?? usersPath,
       });
@@ -249,6 +252,7 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
           personasDoc: ledgerPersonasDoc,
           run: runId ? { id: runId, logDetail } : undefined,
           warn: (message) => this.warn(message),
+          checkBaseVersion,
           getMessage,
         });
 

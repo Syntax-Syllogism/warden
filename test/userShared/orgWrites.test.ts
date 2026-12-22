@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { provision, type ProvisionPlan } from '@syntax-syllogism/warden-core';
 import { ITEM_CATEGORY } from '../../src/userShared/orgPicklists.js';
 import { applyProvisionWithAudit } from '../../src/userShared/provisionLedger.js';
+import { installedWardenBaseTooling } from '../fixtures/wardenBaseTooling.js';
 import {
   bestEffortOrgWrite,
   buildLedgerRows,
@@ -13,6 +14,7 @@ import {
   describeObjectFields,
   detectConnectedPackage,
   readLedgerProvenance,
+  saveRun,
   serializeCaptureState,
   updateBatch,
   updateRun,
@@ -22,6 +24,7 @@ import {
   type CapturedGrant,
   writeBatch,
 } from '../../src/userShared/orgWrites.js';
+import { createWriteAccessPreflight } from '../../src/userShared/sharingPreflight.js';
 
 describe('connected org writes', () => {
   afterEach(() => sinon.restore());
@@ -292,6 +295,7 @@ describe('connected org writes', () => {
   it('preserves unknown group IDs across capture hand-off and warns once for the ledger write', async () => {
     const ledgerCreate = sinon.stub().resolves([{ success: true }, { success: true }]);
     const connection = {
+      tooling: installedWardenBaseTooling,
       describe: sinon.stub().resolves({ fields: [] }),
       query: sinon.stub(),
       sobject: sinon.stub().returns({
@@ -513,5 +517,179 @@ describe('connected org writes', () => {
     expect(update.calledOnce).to.equal(true);
     expect(update.firstCall.args[1]).to.deep.equal({ allOrNone: false });
     expect(warnings).to.deep.equal(['Warden org run summary update result 1/2 failed: run is locked']);
+  });
+
+  describe('private sharing write-error hints', () => {
+    const privatePreflightConnection = (
+      sharingModel = 'Private',
+      mode: 'missing' | 'direct' | 'effective' | 'unavailable' = 'missing'
+    ) => ({
+      identity: sinon.stub().resolves({ user_id: '005000000000001AAA' }),
+      tooling: {
+        query: sinon.stub().resolves({
+          records: [{ QualifiedApiName: 'wdn_Persona__c', InternalSharingModel: sharingModel }],
+        }),
+      },
+      query: sinon.stub().callsFake(async (soql: string) => {
+        if (soql.includes('FROM PermissionSetAssignment')) return { records: [] };
+        if (soql.includes('FROM GroupMember')) {
+          if (mode === 'unavailable') throw new Error('GroupMember query failed');
+          if (mode === 'direct' && soql.includes("'00G000000000001AAA'")) {
+            return { records: [{ GroupId: '00G000000000001AAA', UserOrGroupId: '005000000000001AAA' }] };
+          }
+          if (mode === 'effective') {
+            if (soql.includes("'00G000000000001AAA'")) {
+              return { records: [{ GroupId: '00G000000000001AAA', UserOrGroupId: '00G000000000002AAA' }] };
+            }
+            if (soql.includes("'00G000000000002AAA'")) {
+              return { records: [{ GroupId: '00G000000000002AAA', UserOrGroupId: '005000000000001AAA' }] };
+            }
+          }
+          return { records: [] };
+        }
+        if (soql.includes("FROM Group WHERE DeveloperName = 'wdn_ReadWrite'")) {
+          return { records: [{ Id: '00G000000000001AAA', DeveloperName: 'wdn_ReadWrite', DoesIncludeBosses: false }] };
+        }
+        if (soql.includes('FROM Group WHERE Id IN') && mode === 'effective' && soql.includes("'00G000000000002AAA'")) {
+          return { records: [{ Id: '00G000000000002AAA', Type: 'Regular', DoesIncludeBosses: false }] };
+        }
+        return { records: [] };
+      }),
+    });
+
+    it('appends the membership hint to saveRun and updateRun failures on a Private base', async () => {
+      const preflightConn = privatePreflightConnection('Private', 'missing');
+      const runErr = { statusCode: 'INSUFFICIENT_ACCESS_OR_READONLY', message: 'insufficient access rights' };
+      const connection = {
+        ...preflightConn,
+        sobject: sinon.stub().returns({
+          create: sinon.stub().resolves([{ success: false, errors: [runErr] }]),
+          update: sinon.stub().resolves([{ success: false, errors: [runErr] }]),
+        }),
+      };
+      const warnings: string[] = [];
+      const check = createWriteAccessPreflight(connection as never);
+
+      await saveRun(connection as never, { wdn_Mode__c: 'Apply' }, (w) => warnings.push(w), check);
+      await updateRun(connection as never, 'run-1', { wdn_Error_Count__c: 1 }, (w) => warnings.push(w), check);
+
+      const hintedWarnings = warnings.filter((w) => w.includes('wdn_ReadWrite'));
+      expect(hintedWarnings).to.have.length(2);
+      expect(hintedWarnings[0]).to.include('insufficient access rights');
+      expect(hintedWarnings[1]).to.include('insufficient access rights');
+      expect(preflightConn.tooling.query.callCount).to.equal(1);
+    });
+
+    it('does not append a hint when the base uses Public ReadWrite', async () => {
+      const preflightConn = privatePreflightConnection('ReadWrite', 'missing');
+      const runErr = { statusCode: 'INSUFFICIENT_ACCESS_OR_READONLY', message: 'insufficient access rights' };
+      const connection = {
+        ...preflightConn,
+        sobject: sinon.stub().returns({
+          update: sinon.stub().resolves([{ success: false, errors: [runErr] }]),
+        }),
+      };
+      const warnings: string[] = [];
+
+      await updateRun(connection as never, 'run-1', { wdn_Error_Count__c: 1 }, (w) => warnings.push(w));
+
+      expect(warnings).to.deep.equal(['Warden org run summary update result 1/1 failed: insufficient access rights']);
+    });
+
+    it('appends the hint for all-failed writeBatch/updateBatch SaveResults and thrown errors', async () => {
+      const preflightConn = privatePreflightConnection('Private', 'missing');
+      const crossRefErr = {
+        statusCode: 'INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY',
+        message: 'insufficient access rights on cross-reference id',
+      };
+      const thrownErr = Object.assign(new Error('cannot update record'), {
+        errorCode: 'INSUFFICIENT_ACCESS_OR_READONLY',
+      });
+      const connection = {
+        ...preflightConn,
+        sobject: sinon.stub().returns({
+          create: sinon.stub().resolves([{ success: false, errors: [crossRefErr] }]),
+          update: sinon.stub().rejects(thrownErr),
+        }),
+      };
+      const warnings: string[] = [];
+      const check = createWriteAccessPreflight(connection as never);
+
+      const writeRes = await writeBatch(
+        connection as never,
+        WARDEN_ITEM_OBJECT,
+        [{ wdn_Reconciliation_Run__c: 'run-1' }],
+        (w) => warnings.push(w),
+        'item',
+        check
+      );
+      expect(writeRes).to.equal(undefined);
+
+      await updateBatch(
+        connection as never,
+        WARDEN_LEDGER_OBJECT,
+        [{ Id: 'a1' }],
+        (w) => warnings.push(w),
+        'ledger revocation',
+        check
+      );
+
+      expect(
+        warnings.some((w) => w.includes('INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY') && w.includes('wdn_ReadWrite'))
+      ).to.equal(true);
+      expect(warnings.some((w) => w.includes('cannot update record') && w.includes('wdn_ReadWrite'))).to.equal(true);
+      expect(preflightConn.tooling.query.callCount).to.equal(1);
+    });
+
+    it('suppresses the hint and preserves the original failure for effective membership and unavailable checks', async () => {
+      const runErr = { statusCode: 'INSUFFICIENT_ACCESS_OR_READONLY', message: 'insufficient access rights' };
+      for (const mode of ['effective', 'unavailable'] as const) {
+        const preflightConn = privatePreflightConnection('Private', mode);
+        const connection = {
+          ...preflightConn,
+          sobject: sinon.stub().returns({
+            create: sinon.stub().resolves([{ success: false, errors: [runErr] }]),
+            update: sinon.stub().resolves([{ success: false, errors: [runErr] }]),
+          }),
+        };
+        const warnings: string[] = [];
+        const check = createWriteAccessPreflight(connection as never);
+
+        // eslint-disable-next-line no-await-in-loop
+        await saveRun(connection as never, { wdn_Mode__c: 'Apply' }, (w) => warnings.push(w), check);
+        // eslint-disable-next-line no-await-in-loop
+        await updateRun(connection as never, 'run-1', { wdn_Error_Count__c: 1 }, (w) => warnings.push(w), check);
+
+        expect(warnings).to.deep.equal([
+          'Warden org run batch 1/1 returned 1 failed record(s).',
+          'Warden org run write did not return a record id: insufficient access rights',
+          'Warden org run summary update result 1/1 failed: insufficient access rights',
+        ]);
+        expect(preflightConn.tooling.query.callCount).to.equal(1);
+      }
+    });
+
+    it('ignores unrelated DUPLICATE_VALUE errors in writeBatch without calling preflight', async () => {
+      const preflightConn = privatePreflightConnection('Private', 'missing');
+      const connection = {
+        ...preflightConn,
+        sobject: sinon.stub().returns({
+          create: sinon
+            .stub()
+            .resolves([
+              {
+                success: false,
+                errors: [{ statusCode: 'DUPLICATE_VALUE', message: 'duplicate key on wdn_Api_Name__c' }],
+              },
+            ]),
+        }),
+      };
+      const warnings: string[] = [];
+
+      await writeBatch(connection as never, WARDEN_LEDGER_OBJECT, [{ index: 1 }], (w) => warnings.push(w), 'ledger');
+
+      expect(warnings).to.deep.equal(['Warden org ledger batch 1/1 returned 1 failed record(s).']);
+      expect(preflightConn.tooling.query.notCalled).to.equal(true);
+    });
   });
 });

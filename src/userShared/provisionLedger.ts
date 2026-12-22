@@ -1,8 +1,10 @@
 /* eslint-disable camelcase */
 import type { Connection } from '@salesforce/core';
 import type { ProvisionPlan, ProvisionResult } from '@syntax-syllogism/warden-core';
+import { createBaseVersionCheck } from './basePackageVersion.js';
 import { readPersonaIds, type PersonaDocument } from './personas.js';
 import { applyProvisionRequest } from './provisionRequest.js';
+import { createWriteAccessPreflight, type WriteAccessPreflightCheck } from './sharingPreflight.js';
 import {
   bestEffortOrgWrite,
   buildLedgerRows,
@@ -25,10 +27,13 @@ const writeProvisionLedger = async (
     output?: ProvisionResult;
     personasDoc?: PersonaDocument;
     runId?: string;
+    checkBaseVersion: () => Promise<void>;
+    checkWriteAccess: WriteAccessPreflightCheck;
     warn: (message: string) => void;
   }
 ): Promise<void> => {
   if (options.state.grants.length === 0) return;
+  await options.checkBaseVersion();
   const unknownGroupCount = options.state.unknownGroupTypeIds.size;
   if (unknownGroupCount > 0) {
     options.warn(
@@ -63,7 +68,7 @@ const writeProvisionLedger = async (
     personaIdsByName,
     runId: options.runId,
   });
-  await writeBatch(connection, WARDEN_LEDGER_OBJECT, ledgerRows, options.warn, 'ledger');
+  await writeBatch(connection, WARDEN_LEDGER_OBJECT, ledgerRows, options.warn, 'ledger', options.checkWriteAccess);
 };
 
 type ProvisionAuditOptions = {
@@ -71,6 +76,7 @@ type ProvisionAuditOptions = {
   ledgerAvailable?: boolean;
   personasDoc?: PersonaDocument;
   run?: { id: string; logDetail: 'summary' | 'full' };
+  checkBaseVersion?: () => Promise<void>;
   warn: (message: string) => void;
   getMessage: GetMessage;
 };
@@ -78,16 +84,34 @@ type ProvisionAuditOptions = {
 export const applyProvisionWithAudit = async (
   connection: Connection,
   plan: ProvisionPlan,
-  { capture, ledgerAvailable = true, personasDoc, run, warn, getMessage }: ProvisionAuditOptions
+  {
+    capture,
+    ledgerAvailable = true,
+    personasDoc,
+    run,
+    warn,
+    getMessage,
+    checkBaseVersion = createBaseVersionCheck(connection, warn),
+  }: ProvisionAuditOptions
 ): Promise<ProvisionResult> => {
   let output: ProvisionResult | undefined;
+  const checkWriteAccess = createWriteAccessPreflight(connection);
   try {
     output = await applyProvisionRequest(capture?.connection ?? connection, plan, getMessage);
     return output;
   } finally {
     if (capture && ledgerAvailable) {
       await bestEffortOrgWrite(
-        () => writeProvisionLedger(connection, { state: capture.state, output, personasDoc, runId: run?.id, warn }),
+        () =>
+          writeProvisionLedger(connection, {
+            state: capture.state,
+            output,
+            personasDoc,
+            runId: run?.id,
+            warn,
+            checkBaseVersion,
+            checkWriteAccess,
+          }),
         warn,
         'ledger'
       );
@@ -100,7 +124,7 @@ export const applyProvisionWithAudit = async (
           async () => {
             const items = buildReconciliationItems(result, run.id);
             plannedCount = items.length;
-            await writeBatch(connection, WARDEN_ITEM_OBJECT, items, warn, 'item');
+            await writeBatch(connection, WARDEN_ITEM_OBJECT, items, warn, 'item', checkWriteAccess);
           },
           warn,
           'item'
@@ -119,7 +143,8 @@ export const applyProvisionWithAudit = async (
               // The Run contract has no failure mode. An error count marks an aborted apply.
               wdn_Error_Count__c: output?.summary.failed ?? 1,
             },
-            warn
+            warn,
+            checkWriteAccess
           ),
         warn,
         'run summary'

@@ -62,6 +62,10 @@ Import never deletes or deactivates an org persona just because it's missing fro
 sf warden persona import --target-org myOrg --input personas.json --dry-run
 ```
 
+Import matches components the way Warden Base keys them. Persona ID must match exactly. Type is compared case-insensitively. Reference is compared after trimming whitespace and ignoring case. So `operations_core` in the file matches an existing `Operations_Core` component, and import doesn't create a second one. The org keeps its existing spelling. If the file lists the same component more than once, import writes it once, using the first entry's spelling. With `--prune`, matched components are kept. If the database rejects an insert as a duplicate, for example after a concurrent write, import fails with an error that names the component's Type and Reference.
+
+`persona diff`, `import --dry-run`, and `sfd` import planning use the same normalized, deduplicated, type-scoped component identity, so a file that differs from the org only by component case, surrounding whitespace, or repeated equivalent references reports no changes and no destructive prune effect. Distinct component types and non-component persona fields remain compared as written, and reported diffs preserve the original spellings.
+
 ## Provisioning from org personas
 
 `provision` takes `--persona-source file|org`:

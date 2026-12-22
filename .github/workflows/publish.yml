@@ -5,7 +5,6 @@ on:
     branches: [release]
 
 permissions:
-  id-token: write
   contents: read
 
 concurrency:
@@ -13,35 +12,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish npm package
+  build:
+    name: Build and verify tarball
     # The release branch is pushed to both the private origin and the public
     # mirror, so without this guard the private repository also tries to
     # publish and fails on every release — it has no trusted-publisher claim,
     # and the version has already been taken by the mirror's successful run.
     if: github.repository == 'Syntax-Syllogism/warden'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           cache: yarn
-
-      # The project .npmrc maps @syntax-syllogism to GitHub Packages for the
-      # docs-theme devDependency. Add read auth for it to the user config that
-      # setup-node created, leaving the npmjs publish auth untouched. That file
-      # has no trailing newline, so start with one or the line is glued onto
-      # its last entry and never takes effect.
-      - name: Authenticate to GitHub Packages
-        run: printf '\n//npm.pkg.github.com/:_authToken=%s\n' "$PACKAGES_READ_TOKEN" >> "$NPM_CONFIG_USERCONFIG"
-        env:
-          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
@@ -54,8 +47,16 @@ jobs:
 
       # Build the tarball once. `npm pack` runs prepack (sf-prepack: yarn build
       # + oclif manifest), so this is the real artifact npm would publish.
-      - name: Pack
-        run: npm pack
+      - name: Pack tarball
+        id: pack
+        run: |
+          npm pack
+          set -- *.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Expected exactly one tarball, found $#"
+            exit 1
+          fi
+          echo "tarball=$1" >> "$GITHUB_OUTPUT"
 
       # Guard against shipping an empty package (the failure mode behind the
       # command-less 0.1.0). Inspects the actual tarball: it must contain
@@ -63,7 +64,50 @@ jobs:
       - name: Verify tarball contents
         run: node scripts/verify-pack.mjs
 
-      # The registry is pinned because the project .npmrc scope mapping would
-      # otherwise send this package to GitHub Packages.
+      - name: Upload tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish npm package
+    needs: build
+    if: github.repository == 'Syntax-Syllogism/warden'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Activate a clean npm via corepack
+        run: |
+          corepack enable npm
+          corepack prepare npm@11.21.2 --activate
+          actual="$(npm --version)"
+          echo "npm version: $actual"
+          if [ "$actual" != "11.21.2" ]; then
+            echo "Expected npm 11.21.2, got $actual" >&2
+            exit 1
+          fi
+
+      # Publish the verified tarball as-is. Passing the .tgz means npm does NOT
+      # re-run prepack, so the published bytes are exactly what we inspected.
+      #
+      # npm trusted publishing uses OIDC via the id-token permission above.
       - name: Publish to npm
-        run: npm publish *.tgz --access public --provenance --@syntax-syllogism:registry=https://registry.npmjs.org
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: npm publish "./$TARBALL" --access public --provenance --ignore-scripts

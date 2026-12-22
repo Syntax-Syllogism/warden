@@ -18,15 +18,15 @@ concurrency:
 
 jobs:
   choose-runner:
-    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@3c1bca650526784ca0c938acd132c75cc89bdeb5 # workflows/v2
+    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@95fcb341ef9abe06575cdb3f7c5838c1ca912bbb # workflows/v4
     secrets:
       RUNNER_CHECK_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
 
   ci:
     name: CI (${{ matrix.os }}, Node ${{ matrix.node }})
     needs: choose-runner
-    # Linux leg: shared choose-runner picks self-hosted or ubuntu-latest. A non-empty JSON array is truthy, so other OS legs fall through to matrix.os.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || matrix.os }}
+    # Route Linux and Windows legs to local runners when idle; fall back to hosted otherwise.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || (matrix.os == 'windows-latest' && fromJSON(needs.choose-runner.outputs.windows-runs-on)) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -46,15 +46,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: yarn
-          # @syntax-syllogism/docs-theme is only on GitHub Packages, and the
-          # per-repo GITHUB_TOKEN cannot read packages from another repo.
-          registry-url: https://npm.pkg.github.com
-          scope: '@syntax-syllogism'
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
       - name: Build
         run: yarn build

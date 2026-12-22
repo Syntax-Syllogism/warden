@@ -6,13 +6,7 @@ Thanks for helping out. warden is an open-source Salesforce CLI plugin, and we w
 
 1. **Report a bug.** Open an issue with a clear description and steps to reproduce it.
 2. **Suggest a feature.** Open an issue to discuss it before you start building.
-3. **Send a pull request.**
-   - Fork the repository and create a topic branch.
-   - Write clear code and tests. Pull requests need unit tests.
-   - Run `yarn build`, `yarn test`, and `yarn lint:md`.
-   - Write commit messages in the [Conventional Commits](https://www.conventionalcommits.org/) style, such as `fix: handle a missing profile`. A commit hook checks them.
-   - If you changed command help, run `yarn docs:cli-reference` to regenerate `docs/cli-reference.md`.
-   - Open a pull request that describes the change and how you verified it.
+3. **Open an issue, not a pull request.** This repository does not accept pull requests. Describe the problem or proposed change in an issue, and include a minimal example or the steps to reproduce it.
 
 ## Development setup
 
@@ -21,7 +15,7 @@ You need Node.js, [yarn](https://classic.yarnpkg.com/), and the [Salesforce CLI]
 ```bash
 git clone git@github.com:Syntax-Syllogism/warden
 cd warden
-yarn install
+yarn install --frozen-lockfile
 yarn build
 ```
 

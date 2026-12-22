@@ -67,14 +67,14 @@ New here? Start with [Getting started](docs/getting-started.md). It defines the 
 - [User matching](docs/user-matching.md): how commands find the users you name
 - [Lifecycle output and snapshots](docs/lifecycle-output.md): what freeze, strip, restore, and snapshot report
 - [Output contract](docs/output-contract.md): output formats, file destinations, and exit codes
-- [Connected org writes](docs/connected-org-writes.md): the warden-base audit records and the permission sets the CLI needs
+- [Connected org writes](docs/connected-org-writes.md): the warden-base audit records, the permission sets the CLI needs, and the Private sharing write check (`sf warden doctor`)
 - [CLI reference](docs/cli-reference.md): every command and flag
 
 The [full documentation index](docs/README.md) lists the rest.
 
 ## Contributing
 
-Read the [Code of Conduct](CODE_OF_CONDUCT.md) and [CONTRIBUTING.md](CONTRIBUTING.md), which also covers building from source and running the tests. Open an issue before starting work so we can avoid duplicate effort. Pull requests need unit tests.
+Read the [Code of Conduct](CODE_OF_CONDUCT.md) and [CONTRIBUTING.md](CONTRIBUTING.md), which also covers building from source and running the tests. This repository does not accept pull requests; open an issue to report a problem or propose a change.
 
 Report problems at <https://github.com/Syntax-Syllogism/warden/issues>. Report security vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a public issue.
 

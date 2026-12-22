@@ -37,7 +37,7 @@ The 74-second walkthrough above follows a user through the whole lifecycle in th
 
 ## Optional integrations
 
-- [Connected org writes](connected-org-writes.md): the optional provisioning ledger and run log, and the persona revocation records `strip` writes, in orgs with warden-base.
+- [Connected org writes](connected-org-writes.md): the optional provisioning ledger and run log, the persona revocation records `strip` writes, and the Private sharing write check behind `sf warden doctor`, in orgs with warden-base.
 - [sfd operations](sfd.md): use Warden through the warm `sfd` daemon, including plan-gated writes.
 
 ## For contributors

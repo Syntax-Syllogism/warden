@@ -55,6 +55,14 @@
   },
   {
     "alias": [],
+    "command": "warden:doctor",
+    "flagAliases": [],
+    "flagChars": ["o"],
+    "flags": ["api-version", "flags-dir", "json", "target-org"],
+    "plugin": "@syntax-syllogism/warden"
+  },
+  {
+    "alias": [],
     "command": "warden:freeze",
     "flagAliases": [],
     "flagChars": ["i", "o"],

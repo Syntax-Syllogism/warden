@@ -57,7 +57,7 @@ oclif command passes a Run, so it alone writes Run and Item records. See
 
 ## Connected org write helpers
 
-The optional warden-base writes are split across three modules:
+The optional warden-base writes are split across four modules:
 
 - `src/userShared/orgWrites.ts` runs the `describe` checks (`detectConnectedPackage`,
   `describeObjectFields`), builds ledger, Run, and Item rows, and holds the Run
@@ -66,8 +66,18 @@ The optional warden-base writes are split across three modules:
   `asArray`, `soqlLiteral`, `chunk` (200 records per batch), and `saveBatches`.
   `saveBatches` sends sequential `allOrNone: false` batches and warns on
   failed records. The lower-level `saveCollectionBatches` also has a `'throw'`
-  mode, which persona writes in `personas.ts` use.
+  mode, which persona writes in `personas.ts` use. That mode throws
+  `SaveBatchError`, which carries each failed record with its per-record
+  errors, so `personas.ts` can name a duplicate component.
 - `src/userShared/provisionLedger.ts`, described above, wraps provision apply.
+- `src/userShared/sharingPreflight.ts` holds the Private sharing check.
+  `checkWriteAccessPreflight` is the read-only check behind `warden doctor`.
+  `createWriteAccessPreflight` wraps it in a lazy, memoized callback that the
+  write paths (`orgWrites.ts`, `personas.ts`, `stripRequest.ts`, and
+  `provisionLedger.ts`) pass in, so it runs only after a sharing-related write
+  error. `isSharingRelatedError` and `sharingHintForErrors` decide when that
+  happens and which hint to add. Its queries are read-only, and the Tooling
+  API is used only for `EntityDefinition.InternalSharingModel`.
 
 Grant types come from observation, not from core's API. `captureProvisioningWrites`
 wraps the connection in a Proxy and records successful assignment inserts.
@@ -130,29 +140,43 @@ confirmation ordering, bypasses, timeout cleanup, and partial strip snapshots.
 ## Package contract pin
 
 The org-side objects come from the [warden-base](https://github.com/Syntax-Syllogism/warden-base)
-package, which publishes a `contract.json` that lists its objects, fields, and
-permission sets. `test/fixtures/warden-base-contract.json` is this repo's pinned
-copy of that file. Refresh it with `yarn sync:base-contract <path-or-url>` when
-warden-base publishes a new contract. The script checks the package name,
-version, objects, and permission sets before it writes the file.
+Salesforce package. Each release publishes `@syntax-syllogism/warden-base-contract`
+to npm at the corresponding version. Warden declares a caret dependency and
+its lockfile selects the exact contract used in CI. Dependabot resolves updates
+through public npm. `@syntax-syllogism/docs-theme` is also on public npm, so
+installs need no registry token or scope mapping.
 
 `test/userShared/orgContract.test.ts` checks the `wdn_` names against the
-fixture without an org:
+packaged contract without an org.
 
-- Every `wdn_…__c` and `wdn_…__r` token in `src/` must exist in the fixture.
+- The packaged contract version must satisfy `SUPPORTED_WARDEN_BASE_RANGE`
+  in `src/userShared/basePackageVersion.ts`.
+- Every `wdn_…__c` and `wdn_…__r` token in `src/` must exist in the contract.
 - Each entry in `CLI_CONTRACT_USAGE` (`src/userShared/orgContract.ts`) must be a
-  field or relationship of its named object in the fixture.
+  field or relationship of its named object in the contract.
 - Every token in `src/` must appear in `CLI_CONTRACT_USAGE`. When you add a
   package name to the CLI, add it to that map under its object.
-- Each value in `CLI_PICKLIST_USAGE` (same file) must appear in the fixture's
+- Each value in `CLI_PICKLIST_USAGE` (same file) must appear in the contract's
   `values` for that field. The picklist constants live in
   `src/userShared/orgPicklists.ts` (`RUN_MODE`, `ASSIGNMENT_STATUS`,
   `GRANT_TYPE`, `ITEM_CATEGORY`, `ITEM_STATUS`). Use them instead of string
   literals for picklist values the CLI writes or filters on, and add any new
   picklist field to `CLI_PICKLIST_USAGE`.
 
-A failure here means either the fixture needs a refresh, or the CLI is using a
-name or picklist value warden-base doesn't define.
+Review the runtime range and CLI contract usage together when adopting a new
+contract release. Tests surface removed tokens and picklist values.
+
+Before the live warden-base audit writes (provision's ledger and Run writes,
+and persona-mode strip's revocation writes), Warden checks the installed
+version with a Tooling API query on `InstalledSubscriberPackage`. The check
+compares major, minor, and patch, ignoring the Salesforce build number.
+`provision` runs the check once per apply and shares the result with its
+ledger write. Strip runs it once per apply when the revocation objects are
+present. Neither command runs the check in `--dry-run`. If the version is
+outside the range, cannot be determined, or the query fails, Warden warns and
+continues. An org with no installed warden-base version, such as one with
+source-deployed metadata, gets the "unknown" warning. Object and field
+describes still determine which optional writes are available.
 
 ## Agent guidance install
 
@@ -193,8 +217,7 @@ Skill installer details (`src/agents/skills.ts`):
 - The skill source is the package's `skills/` directory, resolved from
   `import.meta.url`. `package.json` lists `/skills` in `files`, so the
   installed plugin ships it.
-- Setup runs `npx --yes skills@<skillsVersion> add <skill source> --skill warden
-  --project --copy --no-lockfile --no-gitignore --no-config --no-telemetry`
+- Setup runs `npx --yes skills@<skillsVersion> add <skill source> --skill warden --project --copy --no-lockfile --no-gitignore --no-config --no-telemetry`
   with the project directory as its working directory. It adds `--agent` and
   `--yes` when given. `--copy` keeps the skill working after the plugin moves
   or is uninstalled. `--no-lockfile` and `--no-gitignore` keep the install's

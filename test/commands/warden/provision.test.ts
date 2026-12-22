@@ -747,7 +747,15 @@ describe('warden user provision command', () => {
   });
 
   it('writes two ledger rows for a duplicated CSV persona grant', async () => {
-    const fakeConn = createFakeConnection();
+    const versionQuery = sinon.stub().resolves({
+      records: [
+        {
+          SubscriberPackage: { Name: 'warden-base', NamespacePrefix: null },
+          SubscriberPackageVersion: { MajorVersion: 0, MinorVersion: 1, PatchVersion: 4 },
+        },
+      ],
+    });
+    const fakeConn = Object.assign(createFakeConnection(), { tooling: { query: versionQuery } });
     fakeConn.describe.withArgs(WARDEN_LEDGER_OBJECT).resolves({
       name: WARDEN_LEDGER_OBJECT,
       fields: [{ name: 'wdn_Persona__c' }],
@@ -755,11 +763,12 @@ describe('warden user provision command', () => {
     fakeConn.describe.withArgs(WARDEN_RUN_OBJECT).resolves({ name: WARDEN_RUN_OBJECT });
     const ledgerCreate = bulkSuccessStub('a0Gxx000000000');
     const itemCreate = bulkSuccessStub('a0Ixx000000000');
+    const runCreate = sinon.stub().resolves([{ success: true, id: 'a0Rrun' }]);
     const runUpdate = bulkSuccessStub('a0Rxx000000000');
     fakeConn.sobject.withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate });
     fakeConn.sobject.withArgs(WARDEN_ITEM_OBJECT).returns({ create: itemCreate });
     fakeConn.sobject.withArgs(WARDEN_RUN_OBJECT).returns({
-      create: sinon.stub().resolves([{ success: true, id: 'a0Rrun' }]),
+      create: runCreate,
       update: runUpdate,
     });
     const dir = mkdtempSync(join(tmpdir(), 'warden-provision-csv-ledger-test-'));
@@ -814,6 +823,9 @@ describe('warden user provision command', () => {
     const result = await UserProvision.run(['--json']);
 
     expect(result.users[0].status).to.equal('created');
+    expect(versionQuery.calledOnce).to.equal(true);
+    expect(versionQuery.calledBefore(runCreate)).to.equal(true);
+    expect(warningMessages().filter((message) => message.includes('Installed warden-base 0.1.4'))).to.have.length(1);
     expect(ledgerCreate.calledOnce).to.equal(true);
     const ledgerRows = ledgerCreate.firstCall.args[0] as Array<{ wdn_Target_Id__c: string; wdn_Persona__c?: string }>;
     expect(ledgerRows).to.have.length(2);

@@ -8,8 +8,15 @@ import type { Connection } from '@salesforce/core';
 import type { ProvisionResult } from '@syntax-syllogism/warden-core';
 import { GRANT_TYPE, GRANT_TYPES, ITEM_CATEGORY, ITEM_STATUS } from './orgPicklists.js';
 import type { PersonaDocument } from './personas.js';
+import {
+  createWriteAccessPreflight,
+  isSharingRelatedError,
+  sharingHintForErrors,
+  type WriteAccessPreflightCheck,
+  type WriteErrorContext,
+} from './sharingPreflight.js';
 import { asArray, bestEffortOrgWrite, saveBatches, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
-import type { JsonRecord, SaveResult } from './sobjectBatch.js';
+import type { JsonRecord, SaveBatchFailure, SaveResult } from './sobjectBatch.js';
 
 export { bestEffortOrgWrite } from './sobjectBatch.js';
 
@@ -472,42 +479,114 @@ export const buildProvenance = (
   };
 };
 
+const formatErrorEntry = (error: unknown): string => {
+  if (typeof error === 'object' && error !== null && 'message' in error) return String(error.message);
+  return String(error);
+};
+
+const formatMatchingSharingErrors = (errors: readonly unknown[], context: WriteErrorContext): string => {
+  const details = errors
+    .filter((entry) => isSharingRelatedError(entry, context))
+    .map((entry) => {
+      if (typeof entry !== 'object' || entry === null) return String(entry);
+      const record = entry as { statusCode?: unknown; errorCode?: unknown; message?: unknown };
+      const code =
+        typeof record.statusCode === 'string'
+          ? record.statusCode
+          : typeof record.errorCode === 'string'
+          ? record.errorCode
+          : undefined;
+      const message = typeof record.message === 'string' ? record.message : undefined;
+      if (code && message) return `${code}: ${message}`;
+      return message ?? code ?? JSON.stringify(entry);
+    });
+  return [...new Set(details)].join('; ');
+};
+
+const warnBatchSharingHint = async (
+  errors: readonly unknown[],
+  context: WriteErrorContext,
+  label: string,
+  warn: (message: string) => void,
+  checkWriteAccess: WriteAccessPreflightCheck
+): Promise<void> => {
+  const hint = await sharingHintForErrors(errors, context, checkWriteAccess);
+  if (!hint) return;
+  const details = formatMatchingSharingErrors(errors, context);
+  warn(`Warden org ${label} access error${details ? ` (${details})` : ''}. ${hint}`);
+};
+
+const runBatches = (
+  connection: Connection,
+  objectName: string,
+  operation: 'create' | 'update',
+  records: JsonRecord[],
+  warn: (message: string) => void,
+  label: string,
+  checkWriteAccess: WriteAccessPreflightCheck = createWriteAccessPreflight(connection)
+): Promise<SaveResult[] | undefined> => {
+  const context: WriteErrorContext = { objectName, operation };
+  return saveBatches(connection, objectName, operation, records, {
+    warn,
+    label,
+    onFailures: (failures: SaveBatchFailure[], batchLabel: string) =>
+      warnBatchSharingHint(
+        failures.flatMap((failure) => failure.errors),
+        context,
+        batchLabel,
+        warn,
+        checkWriteAccess
+      ),
+    onError: (error: unknown, batchLabel: string) =>
+      warnBatchSharingHint([error], context, batchLabel, warn, checkWriteAccess),
+  });
+};
+
 export const writeBatch = (
   connection: Connection,
   objectName: string,
   records: JsonRecord[],
   warn: (message: string) => void,
-  label: string
-): Promise<SaveResult[] | undefined> => saveBatches(connection, objectName, 'create', records, { warn, label });
+  label: string,
+  checkWriteAccess?: WriteAccessPreflightCheck
+): Promise<SaveResult[] | undefined> =>
+  runBatches(connection, objectName, 'create', records, warn, label, checkWriteAccess);
 
 export const updateBatch = (
   connection: Connection,
   objectName: string,
   records: JsonRecord[],
   warn: (message: string) => void,
-  label: string
-): Promise<SaveResult[] | undefined> => saveBatches(connection, objectName, 'update', records, { warn, label });
+  label: string,
+  checkWriteAccess?: WriteAccessPreflightCheck
+): Promise<SaveResult[] | undefined> =>
+  runBatches(connection, objectName, 'update', records, warn, label, checkWriteAccess);
 
 export const saveRun = async (
   connection: Connection,
   fields: JsonRecord,
-  warn: (message: string) => void
+  warn: (message: string) => void,
+  checkWriteAccess: WriteAccessPreflightCheck = createWriteAccessPreflight(connection)
 ): Promise<string | undefined> => {
+  const context: WriteErrorContext = { objectName: WARDEN_RUN_OBJECT, operation: 'create' };
   const results = await saveCollectionBatches(
     [fields],
     (batch) => connection.sobject(WARDEN_RUN_OBJECT).create(batch, { allOrNone: false }),
-    { label: 'run', warn }
+    {
+      label: 'run',
+      warn,
+      onError: (error, batchLabel) => warnBatchSharingHint([error], context, batchLabel, warn, checkWriteAccess),
+    }
   );
   const id = results?.[0]?.id;
   if (results.length > 0 && (results[0]?.success !== true || typeof id !== 'string')) {
-    const errors = results[0]?.errors?.map((error) =>
-      typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error)
-    );
-    warn(
-      errors?.length
-        ? `Warden org run write did not return a record id: ${errors.join('; ')}`
-        : 'Warden org run write did not return a record id.'
-    );
+    const rawErrors = results[0]?.errors ?? [];
+    const errors = rawErrors.map(formatErrorEntry);
+    const hint = await sharingHintForErrors(rawErrors, context, checkWriteAccess);
+    const baseMessage = errors.length
+      ? `Warden org run write did not return a record id: ${errors.join('; ')}`
+      : 'Warden org run write did not return a record id.';
+    warn(hint ? `${baseMessage} ${hint}` : baseMessage);
     return undefined;
   }
   return id;
@@ -517,28 +596,30 @@ export const updateRun = async (
   connection: Connection,
   runId: string,
   fields: JsonRecord,
-  warn: (message: string) => void
+  warn: (message: string) => void,
+  checkWriteAccess: WriteAccessPreflightCheck = createWriteAccessPreflight(connection)
 ): Promise<void> => {
+  const context: WriteErrorContext = { objectName: WARDEN_RUN_OBJECT, operation: 'update' };
   const result = await bestEffortOrgWrite(
     () =>
       connection.sobject(WARDEN_RUN_OBJECT).update([{ Id: runId, ...fields }], { allOrNone: false }) as Promise<
         SaveResult | SaveResult[]
       >,
     warn,
-    'run summary'
+    'run summary',
+    (error) => warnBatchSharingHint([error], context, 'run summary', warn, checkWriteAccess)
   );
   if (!result) return;
   const results = asArray(result);
-  results.forEach((saveResult, index) => {
-    if (saveResult.success === true) return;
-    const errors = saveResult.errors?.map((error) => {
-      if (typeof error === 'object' && error !== null && 'message' in error) return String(error.message);
-      return String(error);
-    });
-    warn(
-      `Warden org run summary update result ${index + 1}/${results.length} failed${
-        errors && errors.length > 0 ? `: ${errors.join('; ')}` : '.'
-      }`
-    );
-  });
+  for (const [index, saveResult] of results.entries()) {
+    if (saveResult.success === true) continue;
+    const rawErrors = saveResult.errors ?? [];
+    const errors = rawErrors.map(formatErrorEntry);
+    // eslint-disable-next-line no-await-in-loop
+    const hint = await sharingHintForErrors(rawErrors, context, checkWriteAccess);
+    const baseMessage = `Warden org run summary update result ${index + 1}/${results.length} failed${
+      errors.length > 0 ? `: ${errors.join('; ')}` : '.'
+    }`;
+    warn(hint ? `${baseMessage} ${hint}` : baseMessage);
+  }
 };

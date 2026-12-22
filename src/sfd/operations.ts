@@ -23,7 +23,13 @@ import {
   planPersonaImportRequest,
   type PersonaImportPlan,
 } from '../userShared/personaImportRequest.js';
-import { type PersonaDiff, diffPersonaDocuments, readOrgPersonas, readPersonaFile } from '../userShared/personas.js';
+import {
+  type PersonaDiff,
+  diffPersonaDocuments,
+  personaComponentKeys,
+  readOrgPersonas,
+  readPersonaFile,
+} from '../userShared/personas.js';
 import { planProvisionRequest } from '../userShared/provisionRequest.js';
 import {
   applyStripRequest,
@@ -231,19 +237,11 @@ const unsafeOperationError = (error: unknown): never => {
 const personaDiffHasRemovals = (diff: PersonaDiff): boolean => {
   if (diff.removed.length > 0) return true;
   return diff.changed.some(({ before, after }) => {
-    const beforeComponents = [
-      ...(before.permissionSets ?? []),
-      ...(before.permissionSetGroups ?? []),
-      ...(before.publicGroups ?? []),
-      ...(before.queues ?? []),
-    ];
-    const afterComponents = new Set([
-      ...(after.permissionSets ?? []),
-      ...(after.permissionSetGroups ?? []),
-      ...(after.publicGroups ?? []),
-      ...(after.queues ?? []),
-    ]);
-    return beforeComponents.some((component) => !afterComponents.has(component));
+    const afterKeys = personaComponentKeys(after);
+    for (const key of personaComponentKeys(before)) {
+      if (!afterKeys.has(key)) return true;
+    }
+    return false;
   });
 };
 

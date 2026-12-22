@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import { captureProvisioningWrites } from '../../src/userShared/orgWrites.js';
 import { applyProvisionWithAudit } from '../../src/userShared/provisionLedger.js';
 import { applyProvisionRequest, planProvisionRequest } from '../../src/userShared/provisionRequest.js';
+import { installedWardenBaseTooling } from '../fixtures/wardenBaseTooling.js';
 
 const username = 'audit-contract@example.test';
 const userId = '005000000000001AAA';
@@ -26,6 +27,7 @@ const rowsByObject: Record<string, Array<Record<string, unknown>>> = {
 
 const makeConnection = (includeGroupType = false): Connection =>
   ({
+    tooling: installedWardenBaseTooling,
     describe: async () => ({ fields: [{ name: 'Username', filterable: true, updateable: true }] }),
     query: async (soql: string) => {
       const match = /\bSELECT\s+([\s\S]+?)\s+FROM\s+(\w+)/i.exec(soql);

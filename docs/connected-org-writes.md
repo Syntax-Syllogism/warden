@@ -1,6 +1,6 @@
 ---
 title: Connected org writes
-description: Provisioning ledger, reconciliation logging, and persona revocation records for orgs with warden-base.
+description: Provisioning ledger, reconciliation logging, persona revocation records, and Private sharing write access for orgs with warden-base.
 ---
 
 # Connected org writes
@@ -55,6 +55,30 @@ A live `sf warden strip` with `--persona` or `--all-personas` writes revocation 
 - **`wdn_Reconciliation_Run__c`**: one Run per live persona strip, with `wdn_Mode__c` = `Revoke` and `wdn_Source_System__c` = `warden-cli`. It's created after the access removal, carries no counts or Items, and is skipped unless both fields exist.
 
 Warden checks each object with `describe` before writing. If a persona-assignment or ledger field is missing, as on an older package, Warden warns and skips only that write. If the Revoke run's fields are missing, no run is created and the ledger update is skipped with the single warning above. Failed or partial batches also warn. None of these writes changes strip's result or exit code.
+
+## Private sharing and write access
+
+When the Warden objects use Private sharing, a write to a record owned by someone else needs the connected user to be an effective member of the `wdn_ReadWrite` public group, or to have Modify All Data. Membership counts when it's direct, or reached through nested public groups, roles, or role-and-subordinates groups. Modify All Data is checked first, so a user with it passes whatever the group says.
+
+Warden doesn't check this before it writes. The check runs only after a write on a Warden object fails with a sharing error (`INSUFFICIENT_ACCESS_OR_READONLY` or `INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY`, or a duplicate `wdn_Api_Name__c` on a persona upsert). If the check finds the membership or the group missing, it adds a hint to the warning, or to the error message for `persona import`. Otherwise the original error stands. The hint only adds text; it doesn't change the write's result or exit code.
+
+To check a user before you run anything, use `sf warden doctor`. It runs the same read-only check and writes nothing:
+
+```bash
+sf warden doctor --target-org myOrg
+```
+
+It prints one line, `[OK]`, `[N/A]`, `[UNAVAILABLE]`, or `[ERROR]`, plus a hint when one applies. Global `--json` returns the result object instead. The statuses are:
+
+- `ok`: the user is a direct or effective member of `wdn_ReadWrite`, or has Modify All Data.
+- `not-applicable`: warden-base isn't installed (`wdn_Persona__c` isn't found), or the object doesn't use Private sharing. Membership isn't needed.
+- `missing-membership`: the user isn't a member and doesn't have Modify All Data. The command exits 1.
+- `missing-group`: the `wdn_ReadWrite` public group doesn't exist in the org. The command exits 1.
+- `unavailable`: Warden couldn't finish the check, for example because a query failed, the user's identity couldn't be read, nesting exceeded 10 group levels or 25 role levels, or a group includes bosses through the role hierarchy. The result is unknown, not missing. The command exits 0.
+
+## Installed warden-base version
+
+Warden supports warden-base `^0.3.0`. Before a live audit write, it reads the installed warden-base version from the org and prints a warning if that version is outside the supported range. It also warns when the version can't be read, the lookup fails, or the org has no installed warden-base version (for example, one deployed from source). In each case Warden continues. The warning doesn't change the result or exit code. The check doesn't run in `--dry-run`.
 
 ## Known limits
 

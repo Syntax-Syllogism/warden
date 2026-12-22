@@ -15,6 +15,7 @@ import {
   type StripOptions,
   type UseCaseContext,
 } from '@syntax-syllogism/warden-core';
+import { warnBasePackageVersion } from './basePackageVersion.js';
 import { ASSIGNMENT_STATUS, RUN_MODE } from './orgPicklists.js';
 import {
   PERSONA_ASSIGNMENT_OBJECT,
@@ -35,6 +36,7 @@ import {
   type LedgerProvenance,
 } from './orgWrites.js';
 import { validateUserTarget } from './useCaseOptions.js';
+import { createWriteAccessPreflight, type WriteAccessPreflightCheck } from './sharingPreflight.js';
 import { requireExactlyOne } from './targetFlags.js';
 
 type StripTarget = { Id: string; field: string; value: string };
@@ -352,15 +354,21 @@ const loadRevocationContext = async (conn: Connection, warn: StripRequestHooks['
 
 const saveRevocationRun = async (
   conn: Connection,
-  runFields?: ReadonlySet<string>
+  runFields: ReadonlySet<string> | undefined,
+  checkWriteAccess: WriteAccessPreflightCheck
 ): Promise<{ runId?: string; saveError?: string }> => {
   // Report a failed Revoke run once, with the consequence for the ledger.
   let saveError: string | undefined;
   const runId =
     runFields?.has('wdn_Mode__c') && runFields.has('wdn_Source_System__c')
-      ? await saveRun(conn, { wdn_Mode__c: RUN_MODE.Revoke, wdn_Source_System__c: WARDEN_SOURCE_SYSTEM }, (message) => {
-          saveError = message;
-        })
+      ? await saveRun(
+          conn,
+          { wdn_Mode__c: RUN_MODE.Revoke, wdn_Source_System__c: WARDEN_SOURCE_SYSTEM },
+          (message) => {
+            saveError = message;
+          },
+          checkWriteAccess
+        )
       : undefined;
   return { runId, saveError };
 };
@@ -371,7 +379,8 @@ const revokePersonaAssignments = async (
   assignments: HeldPersonaAssignment[],
   output: LifecycleResult,
   removedPersonasByUser: Record<string, string[]>,
-  warn: StripRequestHooks['warn']
+  warn: StripRequestHooks['warn'],
+  checkWriteAccess: WriteAccessPreflightCheck
 ): Promise<void> => {
   if (!assignmentsAvailable) return;
   const successfulUserIds = new Set(
@@ -391,7 +400,8 @@ const revokePersonaAssignments = async (
       ...(revokedBy ? { wdn_Revoked_By__c: revokedBy } : {}),
     })),
     warn,
-    'persona assignment revocation'
+    'persona assignment revocation',
+    checkWriteAccess
   );
 };
 
@@ -402,7 +412,8 @@ const revokeLedgerRows = async (
   ledger: LedgerProvenance[],
   output: LifecycleResult,
   removedPersonasByUser: Record<string, string[]>,
-  warn: StripRequestHooks['warn']
+  warn: StripRequestHooks['warn'],
+  checkWriteAccess: WriteAccessPreflightCheck
 ): Promise<void> => {
   if (!runId) {
     warn(
@@ -446,7 +457,8 @@ const revokeLedgerRows = async (
       )
       .map((row) => ({ Id: row.id, wdn_Revoked_On__c: now, wdn_Revoked_By_Run__c: runId })),
     warn,
-    'ledger revocation'
+    'ledger revocation',
+    checkWriteAccess
   );
 };
 
@@ -457,6 +469,7 @@ export const applyStripRequest = async (
 ): Promise<LifecycleResult> => {
   const result = await strip.apply(conn, planned.core, hooks.ctx);
   if (planned.personaMode) {
+    const checkWriteAccess = createWriteAccessPreflight(conn);
     const assignments = hooks.refreshHeldAssignments
       ? await readHeldAssignments(conn, stripTargetIds(planned.core.states), hooks.warn, planned.heldAssignments)
       : planned.heldAssignments;
@@ -466,8 +479,17 @@ export const applyStripRequest = async (
         ? jsonPersonas(selectedPersonasByUser(assignments, selection.personas, selection.allPersonas))
         : planned.removedPersonasByUser;
     const context = await loadRevocationContext(conn, hooks.warn);
-    const run = await saveRevocationRun(conn, context.runFields);
-    await revokePersonaAssignments(conn, context, assignments, result, assignmentRemovals, hooks.warn);
+    if (context.assignmentsAvailable || context.runFields) await warnBasePackageVersion(conn, hooks.warn);
+    const run = await saveRevocationRun(conn, context.runFields, checkWriteAccess);
+    await revokePersonaAssignments(
+      conn,
+      context,
+      assignments,
+      result,
+      assignmentRemovals,
+      hooks.warn,
+      checkWriteAccess
+    );
     // Keep plan-time provenance because ledger rows are append-only apart from their revocation fields.
     await revokeLedgerRows(
       conn,
@@ -476,7 +498,8 @@ export const applyStripRequest = async (
       planned.ledgerProvenance ?? [],
       result,
       planned.removedPersonasByUser,
-      hooks.warn
+      hooks.warn,
+      checkWriteAccess
     );
   }
   return result;

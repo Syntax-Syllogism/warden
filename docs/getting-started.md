@@ -135,7 +135,7 @@ sf package install --package "$WARDEN_BASE_04T" --target-org "$ORG_ALIAS" \
   --security-type AdminsOnly --wait 30 --publish-wait 10 --no-prompt --json
 ```
 
-Copy the `04t` ID from the [warden-base installation guide](https://github.com/Syntax-Syllogism/warden-base/blob/release/docs/installation.md), then assign its permission sets to the users who need them. Warden works without the package for the commands that don't read or write those objects. See [Connected org writes](connected-org-writes.md) for what the package enables.
+Copy the `04t` ID from the [warden-base installation guide](https://github.com/Syntax-Syllogism/warden-base/blob/release/docs/installation.md), then assign its permission sets to the users who need them. Warden works without the package for the commands that don't read or write those objects. See [Connected org writes](connected-org-writes.md) for what the package enables. If a write fails with a sharing error under Private sharing, run `sf warden doctor --target-org <alias>` to see whether your user is a member of `wdn_ReadWrite`.
 
 ### Promote personas through an org
 

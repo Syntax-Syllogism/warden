@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-22
+
+### Added
+
+- Private sharing preflight check and a `warden doctor` command
+
+### Changed
+
+- Contributing guidance now asks contributors to open issues rather than pull requests
+
+### Fixed
+
+- Component key handling is now consistent across persona diff, persona import, and `sfd prune`
+
 ## [0.12.0] - 2026-12-15
 
 ### Added

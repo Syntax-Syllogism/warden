@@ -1,7 +1,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'chai';
+import semver from 'semver';
+import { SUPPORTED_WARDEN_BASE_RANGE } from '../../src/userShared/basePackageVersion.js';
 import { CLI_CONTRACT_USAGE, CLI_PICKLIST_USAGE } from '../../src/userShared/orgContract.js';
 import { WARDEN_ITEM_OBJECT } from '../../src/userShared/orgWrites.js';
 
@@ -24,6 +27,11 @@ const membersOf = (object: ContractObject): string[] => [
   ...Object.entries(object.fields).flatMap(([name, field]) => (field.referenceTo ? [name.replace(/__c$/, '__r')] : [])),
 ];
 
+const missingSourceTokens = (sourceTokens: string[], objects: Record<string, ContractObject>): string[] => {
+  const contractTokens = new Set(Object.entries(objects).flatMap(([name, object]) => [name, ...membersOf(object)]));
+  return sourceTokens.filter((token) => !contractTokens.has(token));
+};
+
 const missingPicklistValues = (objects: Record<string, ContractObject>): string[] =>
   Object.entries(CLI_PICKLIST_USAGE).flatMap(([object, fields]) =>
     Object.entries(fields).flatMap(([field, usedValues]) => {
@@ -33,20 +41,29 @@ const missingPicklistValues = (objects: Record<string, ContractObject>): string[
   );
 
 describe('warden-base contract', () => {
-  const contract = JSON.parse(
-    readFileSync(new URL('../fixtures/warden-base-contract.json', import.meta.url), 'utf8')
-  ) as { objects: Record<string, ContractObject> };
+  const contract = createRequire(import.meta.url)('@syntax-syllogism/warden-base-contract/contract.json') as {
+    version: string;
+    objects: Record<string, ContractObject>;
+  };
   const sourceTokens = [...new Set(readSourceTokens(fileURLToPath(new URL('../../src/', import.meta.url))))].sort();
-  const contractTokens = new Set(
-    Object.entries(contract.objects).flatMap(([name, object]) => [name, ...membersOf(object)])
-  );
   const usageTokens = new Set(Object.entries(CLI_CONTRACT_USAGE).flatMap(([name, members]) => [name, ...members]));
+
+  it('uses a contract version within the supported org range', () => {
+    expect(semver.satisfies(contract.version, SUPPORTED_WARDEN_BASE_RANGE), `contract version ${contract.version}`).to
+      .be.true;
+  });
 
   it('recognizes every package API name in CLI source', () => {
     expect(
-      sourceTokens.filter((token) => !contractTokens.has(token)),
-      'names missing from the pinned contract'
+      missingSourceTokens(sourceTokens, contract.objects),
+      'names missing from the packaged contract'
     ).to.deep.equal([]);
+  });
+
+  it('reports a CLI source token removed from the contract', () => {
+    const objects = structuredClone(contract.objects);
+    delete objects[WARDEN_ITEM_OBJECT].fields.wdn_Category__c;
+    expect(missingSourceTokens(sourceTokens, objects)).to.deep.equal(['wdn_Category__c']);
   });
 
   it('pins every listed field and relationship to its owning object', () => {
@@ -57,7 +74,7 @@ describe('warden-base contract', () => {
     }
   });
 
-  it('uses only picklist values the pinned contract defines', () => {
+  it('uses only picklist values the packaged contract defines', () => {
     expect(missingPicklistValues(contract.objects)).to.deep.equal([]);
   });
 

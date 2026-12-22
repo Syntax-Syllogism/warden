@@ -1,7 +1,7 @@
 {
   "name": "@syntax-syllogism/warden",
   "description": "a sf cli plugin for user lifecycle administration",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "packageManager": "yarn@1.22.22",
   "repository": {
     "type": "git",
@@ -16,7 +16,9 @@
     "@oclif/core": "^5",
     "@salesforce/core": "^9",
     "@salesforce/sf-plugins-core": "^13",
+    "@syntax-syllogism/warden-base-contract": "^0.3.0",
     "@syntax-syllogism/warden-core": "^0.8.1",
+    "semver": "^7.8.1",
     "zod": "^4"
   },
   "devDependencies": {
@@ -25,8 +27,9 @@
     "@oclif/plugin-command-snapshot": "^5.1.9",
     "@salesforce/cli-plugins-testkit": "^5.3.10",
     "@salesforce/dev-scripts": "^15",
-    "@syntax-syllogism/docs-theme": "^0.5.2",
+    "@syntax-syllogism/docs-theme": "^0.7.0",
     "@types/node": "^22",
+    "@types/semver": "^7.7.1",
     "c8": "^11.0.0",
     "eslint": "^10",
     "eslint-plugin-sf-plugin": "^3",
@@ -121,7 +124,6 @@
     "postpack": "sf-clean --ignore-signing-artifacts",
     "prepack": "sf-prepack && oclif lock",
     "prepare": "husky",
-    "sync:base-contract": "node scripts/sync-base-contract.mjs",
     "test": "wireit",
     "test:nuts": "mocha \"**/*.nut.ts\" --slow 4500 --timeout 600000 --parallel",
     "test:nuts:cov": "c8 --check-coverage false mocha \"**/*.nut.ts\" --slow 4500 --timeout 600000 --parallel",
@@ -198,11 +200,12 @@
       "files": [
         "package.json",
         "test/**/*.ts",
-        "test/fixtures/warden-base-contract.json",
+        "yarn.lock",
         "src/**/*.ts",
         "**/tsconfig.json",
         "eslint.config.mjs",
         ".mocha*",
+        ".ss-bot/quarantine.json",
         "!*.nut.ts",
         ".nycrc"
       ],

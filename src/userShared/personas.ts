@@ -7,7 +7,13 @@ import {
 import type { Connection } from '@salesforce/core';
 import { describeObject } from './orgWrites.js';
 import { ASSIGNMENT_STATUS, GRANT_TYPE } from './orgPicklists.js';
-import { chunk, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
+import {
+  createWriteAccessPreflight,
+  sharingHintForErrors,
+  type WriteAccessPreflightCheck,
+  type WriteErrorContext,
+} from './sharingPreflight.js';
+import { chunk, SaveBatchError, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
 import type { JsonRecord } from './sobjectBatch.js';
 
 export const PERSONA_OBJECT = 'wdn_Persona__c';
@@ -86,15 +92,46 @@ const emptyPersona = (): PersonaDefinition => ({
   queues: [],
 });
 
-const addComponent = (persona: PersonaDefinition, type: string, reference: string): PersonaDefinition => {
-  const field = listFields[type as keyof typeof listFields] as ListField | undefined;
-  if (!field) return persona;
-  const values = persona[field] ?? [];
-  return values.includes(reference) ? persona : { ...persona, [field]: [...values, reference] };
-};
+const normalizedTypeKey = (type: string): string => type.trim().toLowerCase();
+
+const listFieldsByNormalizedType = new Map<string, ListField>(
+  Object.entries(listFields).map(([type, field]) => [normalizedTypeKey(type), field])
+);
 
 const componentKey = (personaId: string, type: string, reference: string): string =>
-  `${personaId}|${type}|${reference}`;
+  JSON.stringify([personaId, normalizedTypeKey(type), reference.trim().toLowerCase()]);
+
+const addComponent = (persona: PersonaDefinition, type: string, reference: string): PersonaDefinition => {
+  const field = listFieldsByNormalizedType.get(normalizedTypeKey(type));
+  if (!field) return persona;
+  const values = persona[field] ?? [];
+  const key = componentKey('', type, reference);
+  return values.some((existing) => componentKey('', type, existing) === key)
+    ? persona
+    : { ...persona, [field]: [...values, reference] };
+};
+
+const isDuplicateValueError = (entry: unknown): boolean =>
+  typeof entry === 'object' && entry !== null && (entry as { statusCode?: unknown }).statusCode === 'DUPLICATE_VALUE';
+
+const translateDuplicateComponentError = (error: unknown): unknown => {
+  if (!(error instanceof SaveBatchError)) return error;
+  const duplicates = error.failures.filter((failure) => failure.errors.some(isDuplicateValueError));
+  if (duplicates.length === 0) return error;
+  const details = duplicates.map((failure) => {
+    const record = failure.record && typeof failure.record === 'object' ? (failure.record as JsonRecord) : undefined;
+    const type = (record && asString(record, COMPONENT_TYPE_FIELD)) ?? 'unknown';
+    const reference = (record && asString(record, COMPONENT_REFERENCE_FIELD)) ?? 'unknown';
+    return `${type} "${reference}"`;
+  });
+  const otherErrors = error.failures.flatMap((failure) =>
+    failure.errors.filter((entry) => !isDuplicateValueError(entry))
+  );
+  const message = `Persona component already exists on the persona: ${details.join(', ')}.`;
+  return otherErrors.length > 0
+    ? new Error(`${message} Additional errors: ${JSON.stringify(otherErrors)}`, { cause: error })
+    : new Error(message, { cause: error });
+};
 
 export const readOrgPersonas = async (connection: Connection, activeOnly = true): Promise<OrgPersonaRead> => {
   const activeClause = activeOnly ? ` WHERE ${PERSONA_ACTIVE_FIELD} = true` : '';
@@ -183,22 +220,47 @@ export const readPersonaIds = async (connection: Connection, names: string[]): P
   );
 };
 
+const enrichSharingWriteError = async (
+  error: unknown,
+  context: WriteErrorContext,
+  checkWriteAccess: WriteAccessPreflightCheck
+): Promise<unknown> => {
+  if (error instanceof SaveBatchError) {
+    const errors = error.failures.flatMap((failure) => failure.errors);
+    const hint = await sharingHintForErrors(errors, context, checkWriteAccess);
+    return hint ? new SaveBatchError(`${error.message}\n${hint}`, error.failures, { cause: error }) : error;
+  }
+  const hint = await sharingHintForErrors([error], context, checkWriteAccess);
+  if (!hint) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(`${message}\n${hint}`, { cause: error });
+};
+
 export const importOrgPersonas = async (
   connection: Connection,
   document: PersonaDocument,
   prune = false
 ): Promise<PersonaPromotionResult> => {
+  const checkWriteAccess = createWriteAccessPreflight(connection);
   const names = Object.keys(document.personas);
   const parentRecords = names.map((apiName) => ({
     [PERSONA_NAME_FIELD]: apiName,
     [PERSONA_API_NAME_FIELD]: apiName,
     [PERSONA_ACTIVE_FIELD]: true,
   }));
-  await saveCollectionBatches(
-    parentRecords,
-    (batch) => connection.sobject(PERSONA_OBJECT).upsert(batch, PERSONA_API_NAME_FIELD),
-    { label: 'Persona upsert', failureMode: 'throw' }
-  );
+  try {
+    await saveCollectionBatches(
+      parentRecords,
+      (batch) => connection.sobject(PERSONA_OBJECT).upsert(batch, PERSONA_API_NAME_FIELD),
+      { label: 'Persona upsert', failureMode: 'throw' }
+    );
+  } catch (error) {
+    throw await enrichSharingWriteError(
+      error,
+      { objectName: PERSONA_OBJECT, operation: 'upsert', externalIdField: PERSONA_API_NAME_FIELD },
+      checkWriteAccess
+    );
+  }
   const personaIds = await readPersonaIds(connection, names);
   const desired = componentRecords(document).flatMap((component) => {
     const personaId = personaIds.get(component.apiName);
@@ -223,20 +285,36 @@ export const importOrgPersonas = async (
       })
       .map(([key]) => key)
   );
-  const desiredKeys = new Set(
-    desired.map((component) => componentKey(component.personaId, component.type, component.reference))
-  );
-  const toCreate = desired
+  const seenDesiredKeys = new Set<string>();
+  const uniqueDesired = desired.filter((component) => {
+    const key = componentKey(component.personaId, component.type, component.reference);
+    if (seenDesiredKeys.has(key)) return false;
+    seenDesiredKeys.add(key);
+    return true;
+  });
+  const desiredKeys = seenDesiredKeys;
+  const toCreate = uniqueDesired
     .filter((component) => !existingKeys.has(componentKey(component.personaId, component.type, component.reference)))
     .map((component) => ({
       [COMPONENT_PERSONA_FIELD]: component.personaId,
       [COMPONENT_TYPE_FIELD]: component.type,
       [COMPONENT_REFERENCE_FIELD]: component.reference,
     }));
-  await saveCollectionBatches(toCreate, (batch) => connection.sobject(PERSONA_COMPONENT_OBJECT).create(batch), {
-    label: 'Persona component insert',
-    failureMode: 'throw',
-  });
+  try {
+    await saveCollectionBatches(toCreate, (batch) => connection.sobject(PERSONA_COMPONENT_OBJECT).create(batch), {
+      label: 'Persona component insert',
+      failureMode: 'throw',
+    });
+  } catch (error) {
+    const translated = translateDuplicateComponentError(error);
+    throw translated === error
+      ? await enrichSharingWriteError(
+          error,
+          { objectName: PERSONA_COMPONENT_OBJECT, operation: 'create' },
+          checkWriteAccess
+        )
+      : translated;
+  }
   let prunedComponents = 0;
   if (prune) {
     const toDelete = existing.flatMap((component) => {
@@ -248,13 +326,21 @@ export const importOrgPersonas = async (
         ? [id]
         : [];
     });
-    await saveCollectionBatches(toDelete, (batch) => connection.sobject(PERSONA_COMPONENT_OBJECT).delete(batch), {
-      label: 'Persona component delete',
-      failureMode: 'throw',
-    });
+    try {
+      await saveCollectionBatches(toDelete, (batch) => connection.sobject(PERSONA_COMPONENT_OBJECT).delete(batch), {
+        label: 'Persona component delete',
+        failureMode: 'throw',
+      });
+    } catch (error) {
+      throw await enrichSharingWriteError(
+        error,
+        { objectName: PERSONA_COMPONENT_OBJECT, operation: 'delete' },
+        checkWriteAccess
+      );
+    }
     prunedComponents = toDelete.length;
   }
-  return { personas: names.length, components: desired.length, ...(prune ? { prunedComponents } : {}) };
+  return { personas: names.length, components: uniqueDesired.length, ...(prune ? { prunedComponents } : {}) };
 };
 
 export type PersonaDiff = {
@@ -278,10 +364,23 @@ const canonicalize = (value: unknown): unknown => {
 
 const stable = (value: unknown): string => JSON.stringify(canonicalize(value));
 
+/** Return normalized, type-scoped component identity keys for a persona definition. */
+export const personaComponentKeys = (persona: PersonaDefinition): Set<string> => {
+  const keys = new Set<string>();
+  for (const [type, field] of Object.entries(listFields)) {
+    for (const reference of persona[field] ?? []) {
+      keys.add(componentKey('', type, reference));
+    }
+  }
+  return keys;
+};
+
 // Org reads always carry every list; a file may omit empty ones.
 const withEmptyLists = (persona: PersonaDefinition): PersonaDefinition => {
   const result: PersonaDefinition = { ...persona };
-  for (const field of Object.values(listFields)) result[field] = persona[field] ?? [];
+  for (const [type, field] of Object.entries(listFields)) {
+    result[field] = [...new Set((persona[field] ?? []).map((reference) => componentKey('', type, reference)))];
+  }
   return result;
 };
 
