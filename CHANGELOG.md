@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-24
+
+### Changed
+
+- Internal maintenance and tooling updates
+
 ## [0.13.1] - 2026-12-24
 
 ### Changed
