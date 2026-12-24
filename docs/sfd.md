@@ -63,8 +63,11 @@ Its plan plus `--confirm` flow replaces sf's warning acknowledgement, so
 `strip --snapshot` writes its snapshot during apply, before its first org DML,
 never during `--plan`. In persona mode, persona-assignment and ledger revocation bookkeeping run
 for both persona sources (`file` and `org`) when the warden-base records are available.
-Apply checks which persona assignments are still Active before revoking them.
-If the read fails, sfd warns and uses the assignments from the confirmed plan.
+Apply refreshes active persona assignments and ledger provenance, then uses one
+removal map for both revocations. With an org persona source, that map is
+rebuilt from the refreshed assignments; otherwise it is the planned map. If
+either refresh read fails, sfd warns and falls back to the corresponding state
+from the confirmed plan.
 
 Confirmation hashes are single use and expire after ten minutes. A changed plan
 needs a new approval. The host's safety rules are in sfd's own documentation.
@@ -109,9 +112,10 @@ the flag, drift is reported in the result but exits 0 unless a user failed.
 
 1. Copy `packages/sfd-plugin/index.d.ts` from the chosen sfd commit over
    `src/sfd/contract.d.ts`. The upstream file has neither the vendoring header
-   nor `/* eslint-disable */`, so add the `/* eslint-disable */` line back under
-   the header. Then run `yarn format`, because the vendored copy is
-   Prettier-formatted.
+   nor `/* eslint-disable */`, so add the `/* eslint-disable */` line under
+   the header. Keep the upstream body byte-for-byte; do not run a formatter on
+   it, because `sfd plugin check` hashes the body (minus leading comment
+   headers) and a different quote style breaks the match.
 2. Set the first line's commit to the chosen full hash, so the header still
    reads as the vendoring comment the test parses. Set
    `sfd.contract.commit` and `sfd.contract.version` in `package.json` to that

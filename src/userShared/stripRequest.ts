@@ -16,6 +16,7 @@ import {
   type UseCaseContext,
 } from '@syntax-syllogism/warden-core';
 import { warnBasePackageVersion } from './basePackageVersion.js';
+import { isAppliedRemovalAction } from './coreActions.js';
 import { ASSIGNMENT_STATUS, RUN_MODE } from './orgPicklists.js';
 import {
   PERSONA_ASSIGNMENT_OBJECT,
@@ -435,7 +436,7 @@ const revokeLedgerRows = async (
       user.id,
       new Set(
         user.actions
-          .filter((action) => action.key.startsWith('removed'))
+          .filter((action) => isAppliedRemovalAction(action.key))
           .flatMap((action) => action.items ?? [])
           .map((item) => item.id)
       )
@@ -462,6 +463,27 @@ const revokeLedgerRows = async (
   );
 };
 
+const refreshLedgerProvenance = async (
+  conn: Connection,
+  ledgerFields: ReadonlySet<string> | undefined,
+  targetIds: string[],
+  warn: StripRequestHooks['warn'],
+  fallback?: LedgerProvenance[]
+): Promise<LedgerProvenance[]> => {
+  if (!ledgerFields) return fallback ?? [];
+  try {
+    return await readLedgerProvenance(conn, targetIds, ledgerFields);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    warn(
+      `Could not read Warden ledger provenance: ${reason}${
+        fallback ? '. Using ledger provenance from the strip plan.' : ''
+      }`
+    );
+    return fallback ?? [];
+  }
+};
+
 export const applyStripRequest = async (
   conn: Connection,
   planned: PlannedStripRequest,
@@ -470,15 +492,19 @@ export const applyStripRequest = async (
   const result = await strip.apply(conn, planned.core, hooks.ctx);
   if (planned.personaMode) {
     const checkWriteAccess = createWriteAccessPreflight(conn);
+    const targetIds = stripTargetIds(planned.core.states);
     const assignments = hooks.refreshHeldAssignments
-      ? await readHeldAssignments(conn, stripTargetIds(planned.core.states), hooks.warn, planned.heldAssignments)
+      ? await readHeldAssignments(conn, targetIds, hooks.warn, planned.heldAssignments)
       : planned.heldAssignments;
     const selection = planned.orgPersonaSelection;
-    const assignmentRemovals =
+    const removedPersonasByUser =
       hooks.refreshHeldAssignments && selection
         ? jsonPersonas(selectedPersonasByUser(assignments, selection.personas, selection.allPersonas))
         : planned.removedPersonasByUser;
     const context = await loadRevocationContext(conn, hooks.warn);
+    const ledger = hooks.refreshHeldAssignments
+      ? await refreshLedgerProvenance(conn, context.ledgerFields, targetIds, hooks.warn, planned.ledgerProvenance)
+      : planned.ledgerProvenance ?? [];
     if (context.assignmentsAvailable || context.runFields) await warnBasePackageVersion(conn, hooks.warn);
     const run = await saveRevocationRun(conn, context.runFields, checkWriteAccess);
     await revokePersonaAssignments(
@@ -486,21 +512,11 @@ export const applyStripRequest = async (
       context,
       assignments,
       result,
-      assignmentRemovals,
+      removedPersonasByUser,
       hooks.warn,
       checkWriteAccess
     );
-    // Keep plan-time provenance because ledger rows are append-only apart from their revocation fields.
-    await revokeLedgerRows(
-      conn,
-      context,
-      run,
-      planned.ledgerProvenance ?? [],
-      result,
-      planned.removedPersonasByUser,
-      hooks.warn,
-      checkWriteAccess
-    );
+    await revokeLedgerRows(conn, context, run, ledger, result, removedPersonasByUser, hooks.warn, checkWriteAccess);
   }
   return result;
 };

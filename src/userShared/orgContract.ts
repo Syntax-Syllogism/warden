@@ -1,6 +1,5 @@
 /* eslint-disable camelcase */
 import { ASSIGNMENT_STATUS, GRANT_TYPES, ITEM_CATEGORY, ITEM_STATUS, RUN_MODE } from './orgPicklists.js';
-import { WARDEN_ITEM_OBJECT, WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgWrites.js';
 import {
   COMPONENT_PERSONA_FIELD,
   COMPONENT_REFERENCE_FIELD,
@@ -13,7 +12,10 @@ import {
   PERSONA_ASSIGNMENT_USER_FIELD,
   PERSONA_COMPONENT_OBJECT,
   PERSONA_OBJECT,
-} from './personas.js';
+  WARDEN_ITEM_OBJECT,
+  WARDEN_LEDGER_OBJECT,
+  WARDEN_RUN_OBJECT,
+} from './orgObjects.js';
 
 /** Package fields and SOQL relationships the CLI uses, grouped by their owning object. */
 export const CLI_CONTRACT_USAGE: Record<string, string[]> = {

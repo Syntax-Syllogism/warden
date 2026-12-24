@@ -1,12 +1,12 @@
-// Vendored from sfd 2be898fdd5fc5973c1952b63aea03a39fe1ae21c packages/sfd-plugin/index.d.ts. Do not edit; re-copy.
+// Vendored from sfd 2c5af011497276ccc2b12e1053d590fb4609896c packages/sfd-plugin/index.d.ts. Do not edit; re-copy.
 /* eslint-disable */
-import type { ZodType } from 'zod';
-import type { Connection } from '@salesforce/core';
+import type { ZodType } from "zod";
+import type { Connection } from "@salesforce/core";
 
 export type ApiVersion = 0;
-export type Effect = 'read' | 'local-write' | 'org-write' | 'destructive';
-export type OrgRequirement = 'required' | 'optional' | 'none';
-export type OrgType = 'scratch' | 'sandbox' | 'production' | 'unknown';
+export type Effect = "read" | "local-write" | "org-write" | "destructive";
+export type OrgRequirement = "required" | "optional" | "none";
+export type OrgType = "scratch" | "sandbox" | "production" | "unknown";
 
 export interface OperationDescriptor<O = unknown> {
   /** Stable, plugin-namespaced id, e.g. "warden.access". Never reused once published. */
@@ -23,17 +23,12 @@ export interface OperationDescriptor<O = unknown> {
   requiresProject: boolean;
   optionsSchema: ZodType<O>;
   /** May the host replay after an uncertain failure (timeout, dropped worker)? */
-  retry: 'safe' | 'unsafe';
+  retry: "safe" | "unsafe";
   /** Optional: true if the op returns a list and honours options.limit (simply convention). */
   paged?: boolean;
 }
 
-export interface ProgressEvent {
-  phase: string;
-  done?: number;
-  total?: number;
-  message?: string;
-}
+export interface ProgressEvent { phase: string; done?: number; total?: number; message?: string }
 
 export interface OrgInfo {
   alias?: string;
@@ -60,19 +55,19 @@ export interface OperationContext {
 }
 
 export interface ReadOperation<O = unknown, R = unknown> {
-  kind: 'read';
+  kind: "read";
   descriptor: OperationDescriptor<O>;
   run(conn: Connection | undefined, options: O, ctx: OperationContext): Promise<R>;
 }
 
-export interface WritePlan {
-  /** Effects this plan would actually cause; must be a subset of the descriptor's ceiling. */ effects?: Effect[];
+export interface WritePlan { /** Effects this plan would actually cause; must be a subset of the descriptor's ceiling. */
+  effects?: Effect[];
   /** Human one-line summary used by --plan output and "ask" prompts. */
   summary?: string;
 }
 
 export interface WriteOperation<O = unknown, P extends object = WritePlan, R = unknown> {
-  kind: 'write';
+  kind: "write";
   descriptor: OperationDescriptor<O>;
   plan(conn: Connection | undefined, options: O, ctx: OperationContext): Promise<P & WritePlan>;
   apply(conn: Connection | undefined, plan: P & WritePlan, ctx: OperationContext): Promise<R>;
@@ -80,21 +75,13 @@ export interface WriteOperation<O = unknown, P extends object = WritePlan, R = u
 
 export type Operation = ReadOperation<any, any> | WriteOperation<any, any, any>;
 
-export interface OperationModule {
-  apiVersion: ApiVersion;
-  operations: Operation[];
-}
+export interface OperationModule { apiVersion: ApiVersion; operations: Operation[] }
 
 /** Errors: throw anything with these fields; the host maps them into Err. */
-export interface OperationErrorShape {
-  code: string;
-  message: string;
-  actions?: string[];
-  retryable?: 'safe' | 'unsafe' | 'no';
-}
+export interface OperationErrorShape { code: string; message: string; actions?: string[]; retryable?: "safe" | "unsafe" | "no" }
 
 export type Ok<R> = { ok: true; data: R; total?: number; truncated?: boolean; failures?: number; warnings: string[] };
-export type Err = { ok: false; code: string; message: string; actions: string[]; retryable: 'safe' | 'unsafe' | 'no' };
+export type Err = { ok: false; code: string; message: string; actions: string[]; retryable: "safe" | "unsafe" | "no" };
 export type Envelope<R> = Ok<R> | Err;
 
 export interface SfdManifest {
@@ -122,13 +109,15 @@ export interface CliCommand {
   /** sf command words for the rewrite hook, e.g. ["warden", "access"]. */
   sf?: string[];
   flags: CliFlag[];
-  formatter?: 'table' | 'csv' | 'summary' | 'json' | { module: string };
+  formatter?: "table" | "csv" | "summary" | "json" | { module: string };
+  /** Optional field names or dotted paths ignored by `sfd plugin parity`. */
+  parityIgnore?: string[];
 }
 export interface CliFlag {
   /** Long flag name as sf accepts it, e.g. "target-org". */
   name: string;
   char?: string;
-  type: 'string' | 'boolean' | 'integer' | 'file' | 'directory';
+  type: "string" | "boolean" | "integer" | "file" | "directory";
   multiple?: boolean;
   /** Key in optionsSchema this flag maps to; omitted for target-org/api-version (host handles those). */
   option?: string;
@@ -155,10 +144,7 @@ export interface RunOperationOptions<O> {
   options: unknown;
   ctx?: OperationContext;
 }
-export function runOperation<O, R>(
-  op: ReadOperation<O, R>,
-  args: RunOperationOptions<O>
-): Promise<{ data: R; failures?: number }>;
+export function runOperation<O, R>(op: ReadOperation<O, R>, args: RunOperationOptions<O>): Promise<{ data: R; failures?: number }>;
 export function runOperation<O, P extends object, R>(
   op: WriteOperation<O, P, R>,
   args: RunOperationOptions<O> & { confirmPlan?: (plan: P & WritePlan) => boolean | void | Promise<boolean | void> }

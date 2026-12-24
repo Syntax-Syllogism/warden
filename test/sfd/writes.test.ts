@@ -584,10 +584,48 @@ describe('sfd warden write operations', () => {
       const updateAssignments = sinon.stub().resolves([{ success: true, id: 'a0Aassignment' }]);
       const updateLedger = sinon.stub().resolves([{ success: true, id: 'a0Lledger' }]);
       const assignmentId = scenario.activeAssignmentId ?? 'a0Aassignment';
-      const query = sinon.stub().resolves({
-        records: [heldAssignmentRecord(assignmentId), heldAssignmentRecord('a0Aretained', 'retained')],
+      const plannedLedgerRecords = [
+        {
+          Id: 'a0Lledger',
+          ['wdn_User__c']: '005target',
+          ['wdn_Target_Id__c']: '0PSsupport',
+          ...(scenario.hasPersona ? { ['wdn_Persona__r']: { ['wdn_Api_Name__c']: 'support' } } : {}),
+        },
+        ...(scenario.hasPersona
+          ? [
+              {
+                Id: 'a0Lretained',
+                ['wdn_User__c']: '005target',
+                ['wdn_Target_Id__c']: '0PSsupport',
+                ['wdn_Persona__r']: { ['wdn_Api_Name__c']: 'retained' },
+              },
+              {
+                Id: 'a0LnotRemoved',
+                ['wdn_User__c']: '005target',
+                ['wdn_Target_Id__c']: '0PSother',
+                ['wdn_Persona__r']: { ['wdn_Api_Name__c']: 'support' },
+              },
+              {
+                Id: 'a0LotherUser',
+                ['wdn_User__c']: '005other',
+                ['wdn_Target_Id__c']: '0PSsupport',
+                ['wdn_Persona__r']: { ['wdn_Api_Name__c']: 'support' },
+              },
+            ]
+          : []),
+      ];
+      const query = sinon.stub().callsFake(async (soql: string) => {
+        if (soql.includes(`FROM ${PERSONA_ASSIGNMENT_OBJECT}`)) {
+          if (scenario.readFails) throw new Error('assignment read failed');
+          return {
+            records: [heldAssignmentRecord(assignmentId), heldAssignmentRecord('a0Aretained', 'retained')],
+          };
+        }
+        if (soql.includes(`FROM ${WARDEN_LEDGER_OBJECT}`)) {
+          return { records: plannedLedgerRecords };
+        }
+        return { records: [] };
       });
-      if (scenario.readFails) query.rejects(new Error('assignment read failed'));
       const connection = {
         query,
         tooling: installedWardenBaseTooling,
@@ -647,8 +685,9 @@ describe('sfd warden write operations', () => {
       const applyContext = context(mkdtempSync(join(tmpdir(), 'warden-sfd-strip-persona-')));
       await operation.apply(connection as never, JSON.parse(JSON.stringify(plan)) as typeof plan, applyContext);
 
-      expect(query.calledOnce).to.equal(true);
+      expect(query.callCount).to.equal(2);
       expect(query.firstCall.args[0]).to.include("WHERE wdn_User__c IN ('005target') AND wdn_Status__c = 'Active'");
+      expect(query.secondCall.args[0]).to.include(`FROM ${WARDEN_LEDGER_OBJECT}`);
       expect(createRun.calledOnce).to.equal(true);
       sinon.assert.callOrder(query, createRun, updateAssignments);
       expect(createRun.firstCall.args[0]).to.deep.equal([
@@ -678,6 +717,170 @@ describe('sfd warden write operations', () => {
       });
     });
   }
+
+  it('uses one apply-time removal map and refreshed ledger provenance for sfd strip apply', async () => {
+    const operation = stripOperation();
+    const corePlan = stripPlan();
+    const result = {
+      summary: { total: 1, changed: 1, unchanged: 0, failed: 0 },
+      users: [
+        {
+          ...stripUser('changed'),
+          actions: [{ key: 'removedPermissionSet', items: [{ id: '0PSsupport' }] }],
+        },
+      ],
+    } as LifecycleResult;
+    const createRun = sinon.stub().resolves([{ success: true, id: 'a0Rrun' }]);
+    const updateAssignments = sinon.stub().resolves([{ success: true, id: 'a0AnewSupport' }]);
+    const updateLedger = sinon.stub().resolves([{ success: true, id: 'a0LnewLedger' }]);
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes(`FROM ${PERSONA_ASSIGNMENT_OBJECT}`)) {
+        return {
+          records: [heldAssignmentRecord('a0AnewSupport', 'support'), heldAssignmentRecord('a0Aother', 'other')],
+        };
+      }
+      if (soql.includes(`FROM ${WARDEN_LEDGER_OBJECT}`)) {
+        return {
+          records: [
+            {
+              Id: 'a0LnewLedger',
+              ['wdn_User__c']: '005target',
+              ['wdn_Target_Id__c']: '0PSsupport',
+              ['wdn_Persona__r']: { ['wdn_Api_Name__c']: 'support' },
+            },
+            {
+              Id: 'a0LotherPersona',
+              ['wdn_User__c']: '005target',
+              ['wdn_Target_Id__c']: '0PSsupport',
+              ['wdn_Persona__r']: { ['wdn_Api_Name__c']: 'other' },
+            },
+          ],
+        };
+      }
+      return { records: [] };
+    });
+    const connection = {
+      query,
+      tooling: installedWardenBaseTooling,
+      describe: sinon.stub().callsFake(async (objectName: string) => ({
+        name: objectName,
+        fields:
+          objectName === PERSONA_ASSIGNMENT_OBJECT
+            ? [{ name: 'wdn_Status__c' }, { name: 'wdn_Revoked_On__c' }, { name: 'wdn_Revoked_By__c' }]
+            : objectName === WARDEN_LEDGER_OBJECT
+            ? [{ name: 'wdn_Revoked_On__c' }, { name: 'wdn_Revoked_By_Run__c' }, { name: 'wdn_Persona__c' }]
+            : [{ name: 'wdn_Mode__c' }, { name: 'wdn_Source_System__c' }],
+      })),
+      identity: sinon.stub().resolves({ ['user_id']: '005operator' }),
+      sobject: sinon.stub().callsFake((objectName: string) => ({
+        create: objectName === WARDEN_RUN_OBJECT ? createRun : sinon.stub(),
+        update:
+          objectName === PERSONA_ASSIGNMENT_OBJECT
+            ? updateAssignments
+            : objectName === WARDEN_LEDGER_OBJECT
+            ? updateLedger
+            : sinon.stub(),
+      })),
+    };
+    sinon.stub(strip, 'apply').resolves(result);
+    const plan = {
+      effects: ['org-write', 'destructive'] as Effect[],
+      summary: 'strip 1 user(s): 1 with changes',
+      preview: corePlan.preview,
+      warnings: [],
+      planned: {
+        core: corePlan,
+        personaMode: true,
+        heldAssignments: [],
+        ledgerProvenance: [
+          { id: 'a0LstaleLedger', userId: '005target', persona: 'stale', targetId: '0PSsupport' },
+        ],
+        removedPersonasByUser: {},
+        orgPersonaSelection: { personas: ['support'], allPersonas: false },
+      },
+    };
+    const applyContext = context(mkdtempSync(join(tmpdir(), 'warden-sfd-strip-diverge-')));
+    await operation.apply(connection as never, JSON.parse(JSON.stringify(plan)) as typeof plan, applyContext);
+
+    const assignmentRows = updateAssignments.firstCall.args[0] as Array<{ Id: string }>;
+    const ledgerRows = updateLedger.firstCall.args[0] as Array<{ Id: string }>;
+    expect(assignmentRows.map((row) => row.Id)).to.deep.equal(['a0AnewSupport']);
+    expect(ledgerRows.map((row) => row.Id)).to.deep.equal(['a0LnewLedger']);
+    expect(applyContext.notices).to.deep.equal([]);
+  });
+
+  it('falls back to planned ledger provenance and warns when ledger refresh fails during strip apply', async () => {
+    const operation = stripOperation();
+    const corePlan = stripPlan();
+    const result = {
+      summary: { total: 1, changed: 1, unchanged: 0, failed: 0 },
+      users: [
+        {
+          ...stripUser('changed'),
+          actions: [{ key: 'removedPermissionSet', items: [{ id: '0PSsupport' }] }],
+        },
+      ],
+    } as LifecycleResult;
+    const createRun = sinon.stub().resolves([{ success: true, id: 'a0Rrun' }]);
+    const updateAssignments = sinon.stub().resolves([{ success: true, id: 'a0Aassignment' }]);
+    const updateLedger = sinon.stub().resolves([{ success: true, id: 'a0Lplanned' }]);
+    const query = sinon.stub().callsFake(async (soql: string) => {
+      if (soql.includes(`FROM ${PERSONA_ASSIGNMENT_OBJECT}`)) {
+        return { records: [heldAssignmentRecord('a0Aassignment', 'support')] };
+      }
+      if (soql.includes(`FROM ${WARDEN_LEDGER_OBJECT}`)) {
+        throw new Error('ledger read failed');
+      }
+      return { records: [] };
+    });
+    const connection = {
+      query,
+      tooling: installedWardenBaseTooling,
+      describe: sinon.stub().callsFake(async (objectName: string) => ({
+        name: objectName,
+        fields:
+          objectName === PERSONA_ASSIGNMENT_OBJECT
+            ? [{ name: 'wdn_Status__c' }, { name: 'wdn_Revoked_On__c' }, { name: 'wdn_Revoked_By__c' }]
+            : objectName === WARDEN_LEDGER_OBJECT
+            ? [{ name: 'wdn_Revoked_On__c' }, { name: 'wdn_Revoked_By_Run__c' }, { name: 'wdn_Persona__c' }]
+            : [{ name: 'wdn_Mode__c' }, { name: 'wdn_Source_System__c' }],
+      })),
+      identity: sinon.stub().resolves({ ['user_id']: '005operator' }),
+      sobject: sinon.stub().callsFake((objectName: string) => ({
+        create: objectName === WARDEN_RUN_OBJECT ? createRun : sinon.stub(),
+        update:
+          objectName === PERSONA_ASSIGNMENT_OBJECT
+            ? updateAssignments
+            : objectName === WARDEN_LEDGER_OBJECT
+            ? updateLedger
+            : sinon.stub(),
+      })),
+    };
+    sinon.stub(strip, 'apply').resolves(result);
+    const plan = {
+      effects: ['org-write', 'destructive'] as Effect[],
+      summary: 'strip 1 user(s): 1 with changes',
+      preview: corePlan.preview,
+      warnings: [],
+      planned: {
+        core: corePlan,
+        personaMode: true,
+        heldAssignments: [{ id: 'a0Aassignment', userId: '005target', persona: 'support' }],
+        ledgerProvenance: [
+          { id: 'a0Lplanned', userId: '005target', persona: 'support', targetId: '0PSsupport' },
+        ],
+        removedPersonasByUser: { '005target': ['support'] },
+      },
+    };
+    const applyContext = context(mkdtempSync(join(tmpdir(), 'warden-sfd-strip-ledger-fallback-')));
+    await operation.apply(connection as never, JSON.parse(JSON.stringify(plan)) as typeof plan, applyContext);
+
+    expect(applyContext.notices).to.deep.equal([
+      'Could not read Warden ledger provenance: ledger read failed. Using ledger provenance from the strip plan.',
+    ]);
+    const ledgerRows = updateLedger.firstCall.args[0] as Array<{ Id: string }>;
+    expect(ledgerRows.map((row) => row.Id)).to.deep.equal(['a0Lplanned']);
+  });
 
   it('writes strip snapshots before DML and skips DML when snapshot writing fails', async () => {
     const operation = stripOperation();

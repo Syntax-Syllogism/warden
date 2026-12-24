@@ -86,6 +86,32 @@ describe('org persona adapter', () => {
     expect(query.firstCall.args[0]).to.include(`${PERSONA_ASSIGNMENT_STATUS_FIELD} = 'Active'`);
   });
 
+  it('follows queryMore pages for readHeldPersonas across a 200-id batch', async () => {
+    const userIds = Array.from({ length: 200 }, (_, index) => `005-${index}`);
+    const query = sinon.stub().resolves({
+      records: [
+        { Id: 'a10', wdn_User__c: '005-0', wdn_Persona__r: { [PERSONA_API_NAME_FIELD]: 'ops' } },
+      ],
+      done: false,
+      nextRecordsUrl: '/cursor-1',
+    });
+    const queryMore = sinon.stub().withArgs('/cursor-1').resolves({
+      records: [
+        { Id: 'a11', wdn_User__c: '005-199', wdn_Persona__r: { [PERSONA_API_NAME_FIELD]: 'support' } },
+      ],
+      done: true,
+    });
+
+    const result = await readHeldPersonas(connection({ query, queryMore }), userIds);
+
+    expect(query.callCount).to.equal(1);
+    expect(queryMore.calledOnceWithExactly('/cursor-1')).to.equal(true);
+    expect(result).to.deep.equal([
+      { id: 'a10', userId: '005-0', persona: 'ops' },
+      { id: 'a11', userId: '005-199', persona: 'support' },
+    ]);
+  });
+
   it('adds missing components and only prunes them when requested', async () => {
     const query = sinon.stub();
     query.onFirstCall().resolves({ records: [{ Id: 'a01', [PERSONA_API_NAME_FIELD]: 'ops' }] });

@@ -1,7 +1,7 @@
 {
   "name": "@syntax-syllogism/warden",
   "description": "a sf cli plugin for user lifecycle administration",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "packageManager": "yarn@1.22.22",
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "@salesforce/core": "^9",
     "@salesforce/sf-plugins-core": "^13",
     "@syntax-syllogism/warden-base-contract": "^0.3.0",
-    "@syntax-syllogism/warden-core": "^0.8.1",
+    "@syntax-syllogism/warden-core": "^0.9.0",
     "semver": "^7.8.1",
     "zod": "^4"
   },
@@ -27,7 +27,7 @@
     "@oclif/plugin-command-snapshot": "^5.1.9",
     "@salesforce/cli-plugins-testkit": "^5.3.10",
     "@salesforce/dev-scripts": "^15",
-    "@syntax-syllogism/docs-theme": "^0.7.0",
+    "@syntax-syllogism/docs-theme": "^0.9.0",
     "@types/node": "^22",
     "@types/semver": "^7.7.1",
     "c8": "^11.0.0",
@@ -48,7 +48,7 @@
     "**/@typescript-eslint/typescript-estree/minimatch": "^11.0.1",
     "**/markdownlint-cli2/js-yaml": "^4.3.2",
     "**/markdownlint-cli2/smol-toml": "^1.7.1",
-    "**/@oclif/core/minimatch": "^11.0.1",
+    "**/@oclif/core/minimatch": "11.0.22",
     "**/typedoc/minimatch": "^11.0.1",
     "**/linkinator/glob": "^14.0.2",
     "**/mocha/diff": "^5.2.2",
@@ -56,7 +56,11 @@
     "katex": "^0.18.2",
     "**/c8/test-exclude/minimatch": "^11.0.1",
     "**/c8/test-exclude/glob": "^14.0.2",
-    "markdown-it": "^14.3.3"
+    "markdown-it": "^14.3.3",
+    "**/htmlparser2/domutils": "4.1.2",
+    "**/mocha/glob": "14.0.6",
+    "**/glob/minimatch": "11.0.22",
+    "**/@commitlint/is-ignored/semver": "7.8.6"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -105,8 +109,8 @@
     },
     "contract": {
       "source": "sfd",
-      "commit": "2be898fdd5fc5973c1952b63aea03a39fe1ae21c",
-      "version": "0.7.0"
+      "commit": "2c5af011497276ccc2b12e1053d590fb4609896c",
+      "version": "0.12.0"
     }
   },
   "scripts": {
@@ -128,6 +132,7 @@
     "test:nuts": "mocha \"**/*.nut.ts\" --slow 4500 --timeout 600000 --parallel",
     "test:nuts:cov": "c8 --check-coverage false mocha \"**/*.nut.ts\" --slow 4500 --timeout 600000 --parallel",
     "test:only": "wireit",
+    "test:skills-cli-smoke": "node scripts/skills-cli-smoke.mjs",
     "version": "ss-docs-cli-reference"
   },
   "publishConfig": {
@@ -239,7 +244,7 @@
       ]
     },
     "link-check": {
-      "command": "node -e \"process.exit(process.env.CI ? 0 : 1)\" || linkinator \"**/*.md\" --skip \"CHANGELOG.md|node_modules|test/|confluence.internal.salesforce.com|my.salesforce.com|warden/docs/media/|%s\" --markdown --retry --directory-listing --verbosity error",
+      "command": "node -e \"process.exit(process.env.CI ? 0 : 1)\" || linkinator \"**/*.md\" --skip \"CHANGELOG.md|node_modules|test/|confluence.internal.salesforce.com|my.salesforce.com|%s\" --markdown --retry --directory-listing --verbosity error",
       "files": [
         "./*.md",
         "./!(CHANGELOG).md",

@@ -16,8 +16,9 @@
     "starlight-links-validator": "^0.25.2"
   },
   "overrides": {
-    "@oclif/core": {
-      "minimatch": "^11.0.1"
-    }
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2",
+    "parse5": "8.1.1"
   }
 }

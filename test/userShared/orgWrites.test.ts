@@ -126,6 +126,46 @@ describe('connected org writes', () => {
     expect(query.firstCall.args[0]).to.include('wdn_Revoked_On__c = NULL');
   });
 
+  it('follows queryMore pages for readLedgerProvenance across a 200-id batch', async () => {
+    const userIds = Array.from({ length: 200 }, (_, index) => `005-${index}`);
+    const query = sinon.stub().resolves({
+      records: [
+        {
+          Id: 'a-ledger-1',
+          wdn_User__c: '005-0',
+          wdn_Target_Id__c: '0PS-1',
+          wdn_Persona__r: { wdn_Api_Name__c: 'ops' },
+        },
+      ],
+      done: false,
+      nextRecordsUrl: '/cursor-1',
+    });
+    const queryMore = sinon.stub().withArgs('/cursor-1').resolves({
+      records: [
+        {
+          Id: 'a-ledger-2',
+          wdn_User__c: '005-199',
+          wdn_Target_Id__c: '0PS-2',
+          wdn_Persona__r: { wdn_Api_Name__c: 'support' },
+        },
+      ],
+      done: true,
+    });
+
+    const provenance = await readLedgerProvenance(
+      { query, queryMore } as never,
+      userIds,
+      new Set(['wdn_Persona__c'])
+    );
+
+    expect(query.callCount).to.equal(1);
+    expect(queryMore.calledOnceWithExactly('/cursor-1')).to.equal(true);
+    expect(provenance).to.deep.equal([
+      { id: 'a-ledger-1', userId: '005-0', targetId: '0PS-1', persona: 'ops' },
+      { id: 'a-ledger-2', userId: '005-199', targetId: '0PS-2', persona: 'support' },
+    ]);
+  });
+
   it('reads active grants without a persona relationship on older packages', async () => {
     const describe = sinon.stub().resolves({ name: WARDEN_LEDGER_OBJECT, fields: [{ name: 'wdn_Revoked_On__c' }] });
     const query = sinon.stub().resolves({

@@ -7,12 +7,9 @@ Warden is a Salesforce CLI plugin for managing users over their lifetime. You ca
 
 These docs are for Salesforce admins and developers. Start with [Getting started](getting-started.md), then come back to the guides below when you need the details of one workflow.
 
-<video controls muted playsinline preload="none" width="1280" height="720" poster="/warden/docs/media/warden-cli-poster.jpg" aria-label="Warden CLI walkthrough, 74 seconds: promote personas, provision, audit, compare, pause, revoke, and offboard users from the terminal" style="width: 100%; height: auto; aspect-ratio: 16 / 9;">
-  <source src="/warden/docs/media/warden-cli.webm" type="video/webm" />
-  <source src="/warden/docs/media/warden-cli.mp4" type="video/mp4" />
-</video>
+<iframe width="1280" height="720" src="https://www.youtube-nocookie.com/embed/zbHapfM_otI" title="Warden CLI walkthrough, 74 seconds: promote personas, provision, audit, compare, pause, revoke, and offboard users from the terminal" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen style="width: 100%; height: auto; aspect-ratio: 16 / 9; border: 0;"></iframe>
 
-The 74-second walkthrough above follows a user through the whole lifecycle in the terminal: promote personas, provision, audit, compare, pause, revoke, and offboard. It starts muted; turn the sound on from the player controls.
+The 74-second walkthrough above follows a user through the whole lifecycle in the terminal: promote personas, provision, audit, compare, pause, revoke, and offboard. [Watch it on YouTube](https://www.youtube.com/watch?v=zbHapfM_otI) if the player does not load.
 
 ## Start here
 

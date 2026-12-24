@@ -57,27 +57,39 @@ oclif command passes a Run, so it alone writes Run and Item records. See
 
 ## Connected org write helpers
 
-The optional warden-base writes are split across four modules:
+The optional warden-base writes and the reads they share are split across these modules:
 
 - `src/userShared/orgWrites.ts` runs the `describe` checks (`detectConnectedPackage`,
   `describeObjectFields`), builds ledger, Run, and Item rows, and holds the Run
   save and update helpers.
-- `src/userShared/sobjectBatch.ts` holds the helpers every org write shares:
-  `asArray`, `soqlLiteral`, `chunk` (200 records per batch), and `saveBatches`.
+- `src/userShared/sobjectBatch.ts` holds the helpers every org write and read
+  shares: `asArray`, `soqlLiteral`, `chunk` (200 records per batch), paginated
+  `queryRecords` and `queryRecordsInBatches` (following `nextRecordsUrl` via
+  `connection.queryMore` with cursor guards), and `saveBatches`.
   `saveBatches` sends sequential `allOrNone: false` batches and warns on
   failed records. The lower-level `saveCollectionBatches` also has a `'throw'`
   mode, which persona writes in `personas.ts` use. That mode throws
   `SaveBatchError`, which carries each failed record with its per-record
   errors, so `personas.ts` can name a duplicate component.
+- `src/userShared/orgObjects.ts` is the leaf module holding the warden-base
+  object and persona field API name constants imported by `orgContract.ts`,
+  `orgWrites.ts`, `personas.ts`, and `sharingPreflight.ts` without cycles.
+- `src/userShared/coreActions.ts` centralises mapping and removal detection
+  for `@syntax-syllogism/warden-core` action labels (`reconciliationCategory`,
+  `isAppliedRemovalAction`, `isRemovalAction`). `test/userShared/coreActions.test.ts`
+  pins the mapping against every label core emits.
 - `src/userShared/provisionLedger.ts`, described above, wraps provision apply.
-- `src/userShared/sharingPreflight.ts` holds the Private sharing check.
+- `src/userShared/sharingPreflight.ts` holds the Private sharing check and
+  derives `WARDEN_OBJECTS` directly from `Object.keys(CLI_CONTRACT_USAGE)`.
   `checkWriteAccessPreflight` is the read-only check behind `warden doctor`.
   `createWriteAccessPreflight` wraps it in a lazy, memoized callback that the
   write paths (`orgWrites.ts`, `personas.ts`, `stripRequest.ts`, and
   `provisionLedger.ts`) pass in, so it runs only after a sharing-related write
   error. `isSharingRelatedError` and `sharingHintForErrors` decide when that
-  happens and which hint to add. Its queries are read-only, and the Tooling
-  API is used only for `EntityDefinition.InternalSharingModel`.
+  happens and which hint to add. Group, role, and organization membership
+  resolution lives in `src/userShared/sharingMembership.ts`. Its queries are
+  read-only, and the Tooling API is used only for
+  `EntityDefinition.InternalSharingModel`.
 
 Grant types come from observation, not from core's API. `captureProvisioningWrites`
 wraps the connection in a Proxy and records successful assignment inserts.
@@ -224,25 +236,38 @@ Skill installer details (`src/agents/skills.ts`):
   machine-specific paths out of project lockfiles and `.gitignore`.
 - `--agent` is checked for shape only (`[a-z0-9][a-z0-9-]*` or `*`). The pinned
   skills CLI decides which agent IDs exist.
-- Success requires exit code 0 and the CLI's `Installed 1 skill` summary. The
-  pinned CLI exits 0 when a terminal user declines a prompt, so cancellation is
-  detected from its `Installation cancelled` line. Interrupts and a missing
-  `npx` produce their own errors.
+- For non-interactive installs (`--yes`), setup also passes `--json` to the
+  skills CLI. `skills@1.11.0` sends human progress banners to stderr and
+  emits a JSON result array on stdout, parsed by `parseSkillsJsonResult` in
+  `src/agents/skills.ts` (`status: "installed"`, `"cancelled"`, `"failed"`, or
+  unconfirmed/malformed JSON). Because `skills@1.11.0` rejects `--json` unless
+  `--yes` is passed, interactive installs omit `--json` and fall back to
+  `parseInteractiveOutput` (which checks the `Installed 1 skill` and
+  `Installation cancelled` summary lines). Interrupts and a missing `npx`
+  produce their own errors.
 - On Windows, setup starts npm's `npx-cli.js` directly, found next to `npx.cmd`
   on `PATH`, so arguments avoid `cmd.exe` parsing.
 
 Pinning and updating the skills CLI:
 
-- The version is `skillsVersion` in `src/agents/skills.ts`.
-- To update it, first confirm that the new version still supports the flags
-  listed above. Then smoke-test the packaged plugin in a disposable project,
-  checking the copied skill, a rerun, interactive cancellation, and that no
-  skill lockfile or `.gitignore` changed.
+- The version is `skillsVersion` in `src/agents/skills.ts`, and the last
+  smoke-verified version is recorded in
+  `test/commands/warden/fixtures/skills-cli-verified.json`. Unit tests fail if
+  those two versions differ.
+- To update it, bump `skillsVersion`, run the real-CLI smoke check in
+  candidate mode (`yarn test:skills-cli-smoke --candidate` or
+  `node scripts/skills-cli-smoke.mjs --candidate`), verify interactive
+  cancellation in a terminal (since the smoke check runs non-interactively with
+  `--yes --json`), and update `skills-cli-verified.json` only after it passes.
+  Ordinary runs (`yarn test:skills-cli-smoke`, also scheduled in
+  `.github/workflows/skills-cli-smoke.yml`) fail before invoking `npx` when
+  `skillsVersion` differs from `verifiedVersion`.
 - `skills/warden/SKILL.md` gives agents task examples. When a command's flags
-  change, update its examples in the same change. No test compares the skill
-  with the CLI reference, so review it by hand.
+  change, update its examples in the same change. No automated test compares
+  the skill with the CLI reference, so its examples are checked by hand only.
 
 Tests: `test/commands/warden/agents-install.test.ts` stubs `npx` and covers help
-without org access, fresh and repeat installs with spaces in the path, CRLF and
-edits made during install, invalid input and malformed markers, cancellation and
-failure, and a write failure after the skill install.
+without org access, the verified-version guard, JSON and interactive result
+parsing, fresh and repeat installs with spaces in the path, CRLF and edits made
+during install, invalid input and malformed markers, cancellation, malformed or
+incomplete JSON, failure, and a write failure after the skill install.

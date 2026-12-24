@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect } from 'chai';
+import { parseInteractiveOutput, parseSkillsJsonResult, skillsVersion } from '../../../src/agents/skills.js';
 
 const opening = '<!-- warden:agents:start -->';
 const closing = '<!-- warden:agents:end -->';
@@ -42,12 +43,34 @@ describe('warden agents install', () => {
       const args = process.argv.slice(2);
       fs.writeFileSync(process.env.WARDEN_TEST_CALLS, JSON.stringify({ cwd: process.cwd(), args }));
       const mode = process.env.WARDEN_TEST_MODE;
+      const isJson = args.includes('--json');
       if (mode === 'cancel') {
-        console.log('■  Installation cancelled');
+        if (isJson) {
+          console.log(JSON.stringify([{ name: 'warden', status: 'cancelled' }]));
+        } else {
+          console.log('■  Installation cancelled');
+        }
         process.exit(0);
       }
       if (mode === 'fail') process.exit(7);
-      if (mode === 'incomplete') process.exit(0);
+      if (mode === 'exit-130') process.exit(130);
+      if (mode === 'sigint') {
+        process.kill(process.pid, 'SIGINT');
+        setTimeout(() => {}, 5000);
+        return;
+      }
+      if (mode === 'fail-json') {
+        console.log(JSON.stringify([{ name: 'warden', status: 'failed', error: 'copy denied' }]));
+        process.exit(0);
+      }
+      if (mode === 'malformed-json') {
+        console.log('not json at all');
+        process.exit(0);
+      }
+      if (mode === 'incomplete') {
+        if (isJson) console.log('[]');
+        process.exit(0);
+      }
       if (mode === 'edit') fs.appendFileSync('AGENTS.md', 'Edited while skills ran\\r\\n');
       if (mode === 'block-write') fs.mkdirSync('AGENTS.md');
       const skill = args[args.indexOf('--skill') + 1];
@@ -55,7 +78,11 @@ describe('warden agents install', () => {
       const target = path.join(agent === 'claude-code' ? '.claude' : '.agents', 'skills', skill);
       fs.mkdirSync(target, { recursive: true });
       fs.copyFileSync(path.join(args[3], skill, 'SKILL.md'), path.join(target, 'SKILL.md'));
-      console.log('o  Installed 1 skill ----+');
+      if (isJson) {
+        console.log(JSON.stringify([{ name: skill, status: 'installed', path: path.resolve(target), scope: 'project', agents: [agent || 'codex'], mode: 'copy' }]));
+      } else {
+        console.log('o  Installed 1 skill ----+');
+      }
     `;
     if (process.platform === 'win32') {
       const npm = join(launcher, 'node_modules', 'npm', 'bin');
@@ -119,6 +146,30 @@ describe('warden agents install', () => {
   const command = ['warden', 'agents', 'install'];
   const unattended = [...command, '--agent', 'codex', '--yes'];
 
+  it('matches the last smoke-verified skills CLI version', () => {
+    const verified = JSON.parse(
+      readFileSync(join(repo, 'test', 'commands', 'warden', 'fixtures', 'skills-cli-verified.json'), 'utf8')
+    ) as { verifiedVersion: string };
+    expect(skillsVersion).to.equal(verified.verifiedVersion);
+  });
+
+  it('parses skills CLI JSON outcomes and interactive fallback lines', () => {
+    expect(parseSkillsJsonResult(JSON.stringify([{ name: 'warden', status: 'installed' }]), 'warden')).to.deep.equal({
+      status: 'installed',
+    });
+    expect(parseSkillsJsonResult(JSON.stringify([{ name: 'warden', status: 'cancelled' }]), 'warden')).to.deep.equal({
+      status: 'cancelled',
+    });
+    expect(
+      parseSkillsJsonResult(JSON.stringify([{ name: 'warden', status: 'failed', error: 'boom' }]), 'warden')
+    ).to.deep.equal({ status: 'failed', message: 'The skills CLI failed to install the warden skill: boom.' });
+    expect(parseSkillsJsonResult('', 'warden').status).to.equal('unconfirmed');
+    expect(parseSkillsJsonResult('{bad', 'warden').status).to.equal('unconfirmed');
+    expect(parseSkillsJsonResult('[]', 'warden').status).to.equal('unconfirmed');
+    expect(parseInteractiveOutput('o  Installed 1 skill ----+')).to.deep.equal({ installed: true, cancelled: false });
+    expect(parseInteractiveOutput('■  Installation cancelled')).to.deep.equal({ installed: false, cancelled: true });
+  });
+
   it('shows help without npx or org access', () => {
     const result = run([...command, '--help'], { hasNpx: false });
     expect(result.status, result.output).to.equal(0);
@@ -150,6 +201,7 @@ describe('warden agents install', () => {
         '--agent',
         'codex',
         '--yes',
+        '--json',
       ],
     });
     const skill = join(project, '.agents', 'skills', 'warden', 'SKILL.md');
@@ -224,16 +276,28 @@ describe('warden agents install', () => {
 
   it('leaves instructions alone on missing npx, cancellation, failure or unconfirmed install, then retries', () => {
     writeFileSync(agents, '# Keep this\n');
-    for (const [options, error] of [
-      [{ hasNpx: false }, 'make npx available on PATH'],
-      [{ mode: 'cancel' }, 'installation was cancelled'],
-      [{ mode: 'fail' }, 'exited with status 7'],
-      [{ mode: 'incomplete' }, 'did not confirm installation'],
-    ] as const) {
-      const result = run(unattended, options);
+    const failureCases: Array<[readonly string[], { mode?: string; hasNpx?: boolean }, string]> = [
+      [unattended, { hasNpx: false }, 'make npx available on PATH'],
+      [unattended, { mode: 'cancel' }, 'installation was cancelled'],
+      [[...command, '--agent', 'claude-code'], { mode: 'cancel' }, 'installation was cancelled'],
+      [unattended, { mode: 'exit-130' }, 'installation was cancelled'],
+      [unattended, { mode: 'fail' }, 'exited with status 7'],
+      [unattended, { mode: 'fail-json' }, 'failed to install the warden skill: copy denied'],
+      [unattended, { mode: 'malformed-json' }, 'invalid JSON output'],
+      [unattended, { mode: 'incomplete' }, 'did not confirm installation'],
+    ];
+    if (process.platform !== 'win32') {
+      failureCases.push([unattended, { mode: 'sigint' }, 'installation was cancelled']);
+    }
+    for (const [args, options, error] of failureCases) {
+      const result = run([...args], options);
       expect(result.status, result.output).to.not.equal(0);
       expect(result.output).to.include(error).and.include('AGENTS.md was left unchanged');
       expect(readFileSync(agents, 'utf8')).to.equal('# Keep this\n');
+      if (!args.includes('--yes') && options.mode === 'cancel') {
+        const invocation = JSON.parse(readFileSync(calls, 'utf8')) as { args: string[] };
+        expect(invocation.args).to.not.include('--json');
+      }
     }
     const result = run(unattended);
     expect(result.status, result.output).to.equal(0);

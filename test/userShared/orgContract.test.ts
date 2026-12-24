@@ -7,6 +7,7 @@ import semver from 'semver';
 import { SUPPORTED_WARDEN_BASE_RANGE } from '../../src/userShared/basePackageVersion.js';
 import { CLI_CONTRACT_USAGE, CLI_PICKLIST_USAGE } from '../../src/userShared/orgContract.js';
 import { WARDEN_ITEM_OBJECT } from '../../src/userShared/orgWrites.js';
+import { WARDEN_OBJECTS } from '../../src/userShared/sharingPreflight.js';
 
 type ContractObject = {
   fields: Record<string, { referenceTo?: string; values?: string[] }>;
@@ -93,5 +94,9 @@ describe('warden-base contract', () => {
       sourceTokens.filter((token) => !usageTokens.has(token)),
       'names missing from CLI_CONTRACT_USAGE'
     ).to.deep.equal([]);
+  });
+
+  it('derives WARDEN_OBJECTS directly from CLI_CONTRACT_USAGE keys', () => {
+    expect([...WARDEN_OBJECTS].sort()).to.deep.equal(Object.keys(CLI_CONTRACT_USAGE).sort());
   });
 });

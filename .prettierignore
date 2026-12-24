@@ -8,6 +8,7 @@ docs-site/.astro/
 .history/
 .loop/
 .wireit/
+src/sfd/contract.d.ts
 
 # Lockfiles
 yarn.lock

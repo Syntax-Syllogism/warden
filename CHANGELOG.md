@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-24
+
+### Changed
+
+- Provisioning reads user assignment state in batches instead of one lookup at a time
+- Interrupted apply operations keep the partial results they had already produced
+
+### Fixed
+
+- Persona and ledger reads follow every SOQL result page, so `strip` and prune no longer stop at the first page
+- With org persona sources, `sfd` persona strip writes ledger revocations from the same refreshed state it revokes from
+- The `sfd` plugin matches the current `sfd` contract
+
+### Security
+
+- Updated vulnerable dependencies in the plugin's shipped lockfile, including `websocket-driver` (critical) and `ws`. If you have 0.13.0 installed, upgrade
+- Access queries escape values embedded in SOQL, which prevents query injection (from `warden-core` 0.9.0)
+
 ## [0.13.0] - 2026-12-22
 
 ### Added

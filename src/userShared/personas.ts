@@ -13,23 +13,43 @@ import {
   type WriteAccessPreflightCheck,
   type WriteErrorContext,
 } from './sharingPreflight.js';
-import { chunk, SaveBatchError, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
+import {
+  COMPONENT_PERSONA_FIELD,
+  COMPONENT_REFERENCE_FIELD,
+  COMPONENT_TYPE_FIELD,
+  PERSONA_ACTIVE_FIELD,
+  PERSONA_API_NAME_FIELD,
+  PERSONA_ASSIGNMENT_OBJECT,
+  PERSONA_ASSIGNMENT_PERSONA_FIELD,
+  PERSONA_ASSIGNMENT_STATUS_FIELD,
+  PERSONA_ASSIGNMENT_USER_FIELD,
+  PERSONA_COMPONENT_OBJECT,
+  PERSONA_NAME_FIELD,
+  PERSONA_OBJECT,
+} from './orgObjects.js';
+import {
+  queryRecords,
+  queryRecordsInBatches,
+  SaveBatchError,
+  saveCollectionBatches,
+  soqlLiteral,
+} from './sobjectBatch.js';
 import type { JsonRecord } from './sobjectBatch.js';
 
-export const PERSONA_OBJECT = 'wdn_Persona__c';
-export const PERSONA_COMPONENT_OBJECT = 'wdn_Persona_Component__c';
-export const PERSONA_ASSIGNMENT_OBJECT = 'wdn_Persona_Assignment__c';
-export const PERSONA_ASSIGNMENT_USER_FIELD = 'wdn_User__c';
-export const PERSONA_ASSIGNMENT_PERSONA_FIELD = 'wdn_Persona__c';
-export const PERSONA_ASSIGNMENT_STATUS_FIELD = 'wdn_Status__c';
-export const PERSONA_NAME_FIELD = 'Name';
-export const PERSONA_API_NAME_FIELD = 'wdn_Api_Name__c';
-export const PERSONA_ACTIVE_FIELD = 'wdn_Active__c';
-export const COMPONENT_PERSONA_FIELD = 'wdn_Persona__c';
-export const COMPONENT_TYPE_FIELD = 'wdn_Type__c';
-export const COMPONENT_REFERENCE_FIELD = 'wdn_Reference__c';
-
-type QueryResult = { records?: JsonRecord[] };
+export {
+  COMPONENT_PERSONA_FIELD,
+  COMPONENT_REFERENCE_FIELD,
+  COMPONENT_TYPE_FIELD,
+  PERSONA_ACTIVE_FIELD,
+  PERSONA_API_NAME_FIELD,
+  PERSONA_ASSIGNMENT_OBJECT,
+  PERSONA_ASSIGNMENT_PERSONA_FIELD,
+  PERSONA_ASSIGNMENT_STATUS_FIELD,
+  PERSONA_ASSIGNMENT_USER_FIELD,
+  PERSONA_COMPONENT_OBJECT,
+  PERSONA_NAME_FIELD,
+  PERSONA_OBJECT,
+} from './orgObjects.js';
 
 export type PersonaDocument = PersonaDefinitionsFile;
 
@@ -66,24 +86,6 @@ const asString = (record: JsonRecord, field: string): string | undefined =>
   typeof record[field] === 'string' ? record[field] : undefined;
 
 const soqlValues = (values: string[]): string => values.map(soqlLiteral).join(',');
-
-const queryRecords = async (connection: Connection, soql: string): Promise<JsonRecord[]> => {
-  const result = (await connection.query(soql)) as QueryResult;
-  return result.records ?? [];
-};
-
-const queryRecordsInBatches = async (
-  connection: Connection,
-  values: string[],
-  query: (batch: string[]) => string
-): Promise<JsonRecord[]> => {
-  const records: JsonRecord[] = [];
-  for (const batch of chunk(values)) {
-    // eslint-disable-next-line no-await-in-loop
-    records.push(...(await queryRecords(connection, query(batch))));
-  }
-  return records;
-};
 
 const emptyPersona = (): PersonaDefinition => ({
   permissionSets: [],

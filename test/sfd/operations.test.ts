@@ -198,6 +198,21 @@ describe('sfd warden operations', () => {
     }
   });
 
+  it('touches the connection before resolving paths or options', async () => {
+    const sentinel = Object.assign(new Error('stub connection called'), { stubConnection: true });
+    const conn = new Proxy(
+      {},
+      {
+        get: () => {
+          throw sentinel;
+        },
+      }
+    );
+    const error = await rejected(() => operation('warden.persona-diff').run(conn, {}, context(tmpdir())));
+
+    expect(error).to.equal(sentinel);
+  });
+
   it('counts comparison failures, requested drift, and nonconformant verdicts', () => {
     const comparison = (failed: number, changed: number) => ({ summary: { failed, changed } } as never);
     const verdicts = (conformant: boolean[]) => conformant.map((value) => ({ conformant: value })) as never;

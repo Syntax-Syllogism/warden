@@ -6,6 +6,8 @@ import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { Connection } from '@salesforce/core';
 import type { ProvisionResult } from '@syntax-syllogism/warden-core';
+import { reconciliationCategory } from './coreActions.js';
+import { WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgObjects.js';
 import { GRANT_TYPE, GRANT_TYPES, ITEM_CATEGORY, ITEM_STATUS } from './orgPicklists.js';
 import type { PersonaDocument } from './personas.js';
 import {
@@ -15,14 +17,19 @@ import {
   type WriteAccessPreflightCheck,
   type WriteErrorContext,
 } from './sharingPreflight.js';
-import { asArray, bestEffortOrgWrite, saveBatches, saveCollectionBatches, soqlLiteral } from './sobjectBatch.js';
-import type { JsonRecord, SaveBatchFailure, SaveResult } from './sobjectBatch.js';
+import {
+  asArray,
+  bestEffortOrgWrite,
+  queryRecordsInBatches,
+  saveBatches,
+  saveCollectionBatches,
+  soqlLiteral,
+} from './sobjectBatch.js';
+import type { JsonRecord, QueryResult, SaveBatchFailure, SaveResult } from './sobjectBatch.js';
 
 export { bestEffortOrgWrite } from './sobjectBatch.js';
+export { WARDEN_ITEM_OBJECT, WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgObjects.js';
 
-export const WARDEN_LEDGER_OBJECT = 'wdn_Provisioned_Grant__c';
-export const WARDEN_RUN_OBJECT = 'wdn_Reconciliation_Run__c';
-export const WARDEN_ITEM_OBJECT = 'wdn_Reconciliation_Item__c';
 export const WARDEN_SOURCE_SYSTEM = 'warden-cli';
 const ITEM_DETAIL_MAX_LENGTH = 32_768;
 
@@ -76,8 +83,6 @@ export type ReconciliationItem = {
   wdn_Detail__c: string;
   wdn_Error__c: string;
 };
-
-type QueryResult = { records?: Array<Record<string, unknown>> };
 
 export type CaptureState = {
   grants: CapturedGrant[];
@@ -138,25 +143,23 @@ export const readLedgerProvenance = async (
   if (userIds.length === 0) return [];
   const fields = ledgerFields ?? (await describeObjectFields(connection, WARDEN_LEDGER_OBJECT));
   const personaSelect = fields?.has('wdn_Persona__c') ? ', wdn_Persona__r.wdn_Api_Name__c' : '';
+  const records = await queryRecordsInBatches(
+    connection,
+    userIds,
+    (batch) =>
+      `SELECT Id, wdn_User__c, wdn_Target_Id__c${personaSelect} FROM ${WARDEN_LEDGER_OBJECT} WHERE wdn_User__c IN (${batch
+        .map(soqlLiteral)
+        .join(',')}) AND wdn_Revoked_On__c = NULL`
+  );
   const rows: LedgerProvenance[] = [];
-  for (let start = 0; start < userIds.length; start += 200) {
-    const ids = userIds
-      .slice(start, start + 200)
-      .map(soqlLiteral)
-      .join(',');
-    // eslint-disable-next-line no-await-in-loop
-    const result = (await connection.query(
-      `SELECT Id, wdn_User__c, wdn_Target_Id__c${personaSelect} FROM ${WARDEN_LEDGER_OBJECT} WHERE wdn_User__c IN (${ids}) AND wdn_Revoked_On__c = NULL`
-    )) as QueryResult;
-    for (const record of result.records ?? []) {
-      const relationship = personaSelect ? (record.wdn_Persona__r as JsonRecord | undefined) : undefined;
-      const id = record.Id;
-      const userId = record.wdn_User__c;
-      const targetId = record.wdn_Target_Id__c;
-      const persona = relationship?.wdn_Api_Name__c;
-      if (typeof id === 'string' && typeof userId === 'string' && typeof targetId === 'string') {
-        rows.push({ id, userId, targetId, persona: typeof persona === 'string' ? persona : undefined });
-      }
+  for (const record of records) {
+    const relationship = personaSelect ? (record.wdn_Persona__r as JsonRecord | undefined) : undefined;
+    const id = record.Id;
+    const userId = record.wdn_User__c;
+    const targetId = record.wdn_Target_Id__c;
+    const persona = relationship?.wdn_Api_Name__c;
+    if (typeof id === 'string' && typeof userId === 'string' && typeof targetId === 'string') {
+      rows.push({ id, userId, targetId, persona: typeof persona === 'string' ? persona : undefined });
     }
   }
   return rows;
@@ -372,14 +375,6 @@ export const buildLedgerRows = (options: {
   return rows;
 };
 
-const actionCategory = (action: string): ReconciliationItem['wdn_Category__c'] => {
-  if (action.includes('PermissionSetGroup')) return ITEM_CATEGORY.PermissionSetGroup;
-  if (action.includes('PermissionSet')) return ITEM_CATEGORY.PermissionSet;
-  if (action.includes('PublicGroup')) return ITEM_CATEGORY.PublicGroup;
-  if (action.includes('Queue')) return ITEM_CATEGORY.Queue;
-  return ITEM_CATEGORY.User;
-};
-
 const itemStatus = (status: ProvisionResult['users'][number]['status']): ReconciliationItem['wdn_Status__c'] => {
   if (status === 'planned') return ITEM_STATUS.Planned;
   if (status === 'failed') return ITEM_STATUS.Failed;
@@ -399,7 +394,7 @@ export const buildReconciliationItems = (result: ProvisionResult, runId: string)
     for (const action of user.actions) {
       items.push({
         ...base,
-        wdn_Category__c: actionCategory(action),
+        wdn_Category__c: reconciliationCategory(action),
         wdn_Action__c: action,
         wdn_Detail__c: '',
         wdn_Error__c: '',

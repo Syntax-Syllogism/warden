@@ -1,6 +1,11 @@
 import type { Connection } from '@salesforce/core';
 
 export type JsonRecord = Record<string, unknown>;
+export type QueryResult = {
+  records?: JsonRecord[];
+  done?: boolean;
+  nextRecordsUrl?: string;
+};
 export type SaveResult = { success?: boolean; id?: string; errors?: unknown[] };
 export type SaveBatchFailure = {
   record: unknown;
@@ -25,6 +30,48 @@ export const chunk = <T>(items: readonly T[], size = COLLECTION_BATCH_SIZE): T[]
   const batches: T[][] = [];
   for (let start = 0; start < items.length; start += size) batches.push(items.slice(start, start + size));
   return batches;
+};
+
+/** Run a SOQL query and follow queryMore cursors until all pages are collected. */
+export const queryRecords = async (connection: Connection, soql: string): Promise<JsonRecord[]> => {
+  const records: JsonRecord[] = [];
+  let page = (await connection.query(soql)) as QueryResult;
+  const queryMoreFn = (connection as unknown as { queryMore?: (url: string) => Promise<QueryResult> }).queryMore;
+  const seenCursors = new Set<string>();
+
+  for (;;) {
+    if (Array.isArray(page.records)) {
+      records.push(...page.records);
+    }
+    if (page.done !== false && !page.nextRecordsUrl) {
+      return records;
+    }
+    if (!page.nextRecordsUrl) {
+      throw new Error('SOQL query returned done=false without a nextRecordsUrl cursor.');
+    }
+    if (seenCursors.has(page.nextRecordsUrl)) {
+      throw new Error('SOQL query returned a repeated nextRecordsUrl cursor.');
+    }
+    if (typeof queryMoreFn !== 'function') {
+      throw new Error('SOQL query returned additional pages, but connection.queryMore is unavailable.');
+    }
+    seenCursors.add(page.nextRecordsUrl);
+    // eslint-disable-next-line no-await-in-loop
+    page = await queryMoreFn.call(connection, page.nextRecordsUrl);
+  }
+};
+
+export const queryRecordsInBatches = async (
+  connection: Connection,
+  values: readonly string[],
+  query: (batch: string[]) => string
+): Promise<JsonRecord[]> => {
+  const records: JsonRecord[] = [];
+  for (const batch of chunk(values)) {
+    // eslint-disable-next-line no-await-in-loop
+    records.push(...(await queryRecords(connection, query(batch))));
+  }
+  return records;
 };
 
 export const bestEffortOrgWrite = async <T>(

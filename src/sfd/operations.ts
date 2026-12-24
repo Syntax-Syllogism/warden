@@ -10,6 +10,7 @@ import type {
 } from '@syntax-syllogism/warden-core';
 import { summarizeLifecycle, writeSnapshotFile } from '@syntax-syllogism/warden-core';
 import { z } from 'zod';
+import { isRemovalAction } from '../userShared/coreActions.js';
 import {
   applyFreezeRequest,
   applyRestoreRequest,
@@ -206,6 +207,8 @@ type StripOperationPlan = {
 
 const requiredConnection = (conn: Connection | undefined): Connection => {
   if (!conn) throw new Error('A Salesforce connection is required.');
+  // Touch the connection so an inactive or proxy connection fails before option handling.
+  Reflect.get(conn, 'getApiVersion');
   return conn;
 };
 
@@ -219,7 +222,7 @@ const useCaseContext = (ctx: OperationContext): UseCaseContext => ({
 
 const jsonSafe = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-const hasRemoval = (actions: string[]): boolean => actions.some((action) => action.toLowerCase().includes('remove'));
+const hasRemoval = (actions: string[]): boolean => actions.some(isRemovalAction);
 
 const actionCount = (users: Array<{ actions: string[] }>): number =>
   users.reduce((count, user) => count + user.actions.length, 0);
@@ -361,10 +364,11 @@ const personaDiff: ReadOperation<PersonaDiffOptions, PersonaDiff> = {
   },
   async run(conn, options, ctx) {
     try {
+      const connection = requiredConnection(conn);
       ctx.onProgress({ phase: 'compare' });
       const [file, org] = await Promise.all([
         readPersonaFile(ctx.resolvePath(options.input)),
-        readOrgPersonas(requiredConnection(conn)),
+        readOrgPersonas(connection),
       ]);
       return diffPersonaDocuments(file, org.document);
     } catch (error) {
@@ -388,9 +392,10 @@ const personaExport: ReadOperation<PersonaExportOptions, { personas: number; out
   },
   async run(conn, options, ctx) {
     try {
+      const connection = requiredConnection(conn);
       ctx.onProgress({ phase: 'export' });
       const output = ctx.resolvePath(options.output);
-      const read = await readOrgPersonas(requiredConnection(conn));
+      const read = await readOrgPersonas(connection);
       await writeFile(output, `${JSON.stringify(read.document, null, 2)}\n`, 'utf8');
       return { personas: read.count, output };
     } catch (error) {
@@ -572,11 +577,12 @@ const lifecycleOperation = (
   },
   async plan(conn, options, ctx): Promise<LifecycleOperationPlan> {
     try {
+      const connection = requiredConnection(conn);
       requireExactlyOne(options, ['user', 'usersDef']);
       ctx.onProgress({ phase: 'plan' });
       const core = jsonSafe(
         await planRequest(
-          requiredConnection(conn),
+          connection,
           { ...options, usersDef: resolveOptionalPath(ctx, options.usersDef) },
           invalidFieldMessage,
           useCaseContext(ctx)

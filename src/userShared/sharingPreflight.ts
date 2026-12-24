@@ -1,22 +1,16 @@
 import type { Connection } from '@salesforce/core';
-import { soqlLiteral } from './sobjectBatch.js';
+import { CLI_CONTRACT_USAGE } from './orgContract.js';
+import { PERSONA_API_NAME_FIELD, PERSONA_OBJECT } from './orgObjects.js';
+import { resolveGroupMembership, WARDEN_READ_WRITE_GROUP, type MembershipResolution } from './sharingMembership.js';
+import { queryRecords, soqlLiteral, type QueryResult } from './sobjectBatch.js';
 
-export const WARDEN_READ_WRITE_GROUP = 'wdn_ReadWrite';
-export const WARDEN_SHARING_CHECK_OBJECT = 'wdn_Persona__c';
-const PERSONA_API_NAME_FIELD_NAME = 'wdn_Api_Name__c';
+export { WARDEN_READ_WRITE_GROUP } from './sharingMembership.js';
+
+export const WARDEN_SHARING_CHECK_OBJECT = PERSONA_OBJECT;
 const PRIVATE_SHARING_MODEL = 'Private';
-const MAX_GROUP_DEPTH = 10;
-const MAX_ROLE_DEPTH = 25;
-const ID_BATCH_SIZE = 200;
 
-export const WARDEN_OBJECTS: ReadonlySet<string> = new Set([
-  'wdn_Persona__c',
-  'wdn_Persona_Component__c',
-  'wdn_Persona_Assignment__c',
-  'wdn_Provisioned_Grant__c',
-  'wdn_Reconciliation_Run__c',
-  'wdn_Reconciliation_Item__c',
-]);
+/** Derived from CLI_CONTRACT_USAGE so object coverage cannot drift from the contract pin. */
+export const WARDEN_OBJECTS: ReadonlySet<string> = new Set(Object.keys(CLI_CONTRACT_USAGE));
 
 const SHARING_ACCESS_ERROR_CODES = new Set([
   'INSUFFICIENT_ACCESS_OR_READONLY',
@@ -51,12 +45,6 @@ export type WriteErrorContext = {
   externalIdField?: string;
 };
 
-type QueryResult = {
-  records?: Array<Record<string, unknown>>;
-  done?: boolean;
-  nextRecordsUrl?: string;
-};
-
 const MISSING_MEMBERSHIP_HINT =
   'Your user is not a member of the Warden Read/Write public group (wdn_ReadWrite), which is required for cross-owner writes when Warden objects use Private sharing. Assign the appropriate Warden persona (for example, warden_operator or warden_publisher) or ask an administrator to add your user to wdn_ReadWrite and inspect record ownership (only records owned by wdn_ReadWrite members are shared).';
 
@@ -65,318 +53,8 @@ const MISSING_GROUP_HINT =
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-const sameSalesforceId = (left: string, right: string): boolean => left.slice(0, 15) === right.slice(0, 15);
-
-const idKey = (id: string): string => id.slice(0, 15);
-
 const asString = (record: Record<string, unknown>, field: string): string | undefined =>
   typeof record[field] === 'string' ? record[field] : undefined;
-
-const chunkIds = (ids: readonly string[]): string[][] => {
-  const batches: string[][] = [];
-  for (let start = 0; start < ids.length; start += ID_BATCH_SIZE) {
-    batches.push(ids.slice(start, start + ID_BATCH_SIZE));
-  }
-  return batches;
-};
-
-const queryRecords = async (connection: Connection, soql: string): Promise<Array<Record<string, unknown>>> => {
-  const records: Array<Record<string, unknown>> = [];
-  let page = (await connection.query(soql)) as QueryResult;
-  const queryMoreFn = (connection as unknown as { queryMore?: (url: string) => Promise<QueryResult> }).queryMore;
-  const seenCursors = new Set<string>();
-
-  for (;;) {
-    if (Array.isArray(page.records)) {
-      records.push(...page.records);
-    }
-    if (page.done !== false && !page.nextRecordsUrl) {
-      return records;
-    }
-    if (!page.nextRecordsUrl) {
-      throw new Error('SOQL query returned done=false without a nextRecordsUrl cursor.');
-    }
-    if (seenCursors.has(page.nextRecordsUrl)) {
-      throw new Error('SOQL query returned a repeated nextRecordsUrl cursor.');
-    }
-    if (typeof queryMoreFn !== 'function') {
-      throw new Error('SOQL query returned additional pages, but connection.queryMore is unavailable.');
-    }
-    seenCursors.add(page.nextRecordsUrl);
-    // eslint-disable-next-line no-await-in-loop
-    page = await queryMoreFn.call(connection, page.nextRecordsUrl);
-  }
-};
-
-const queryByIds = async (
-  connection: Connection,
-  ids: readonly string[],
-  buildSoql: (idList: string) => string
-): Promise<Array<Record<string, unknown>>> => {
-  const records: Array<Record<string, unknown>> = [];
-  for (const batch of chunkIds(ids)) {
-    // eslint-disable-next-line no-await-in-loop
-    records.push(...(await queryRecords(connection, buildSoql(batch.map(soqlLiteral).join(',')))));
-  }
-  return records;
-};
-
-type MembershipResolution =
-  | { state: 'direct' }
-  | { state: 'effective' }
-  | { state: 'none' }
-  | { state: 'unavailable'; reason: string; detail: string };
-
-const resolveUserInfo = async (
-  connection: Connection,
-  userId: string
-): Promise<{ userRoleId?: string; userType?: string } | { unavailable: string }> => {
-  try {
-    const records = await queryRecords(
-      connection,
-      `SELECT UserRoleId, UserType FROM User WHERE Id = ${soqlLiteral(userId)} LIMIT 1`
-    );
-    const record = records[0];
-    if (!record) return { unavailable: 'Connected user record was not returned.' };
-    return {
-      userRoleId: asString(record, 'UserRoleId'),
-      userType: asString(record, 'UserType'),
-    };
-  } catch (error) {
-    return { unavailable: errorMessage(error) };
-  }
-};
-
-const isDescendantRole = async (
-  connection: Connection,
-  userRoleId: string,
-  targetRoleKeys: ReadonlySet<string>
-): Promise<boolean | { unavailable: string }> => {
-  const visited = new Set<string>();
-  let current: string | undefined = userRoleId;
-  let depth = 0;
-
-  while (current) {
-    const currentKey = idKey(current);
-    if (targetRoleKeys.has(currentKey)) return true;
-    if (visited.has(currentKey)) return false;
-    if (depth >= MAX_ROLE_DEPTH) {
-      return { unavailable: `Role hierarchy check exceeded max depth (${MAX_ROLE_DEPTH}).` };
-    }
-    visited.add(currentKey);
-    depth += 1;
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      const records = await queryRecords(
-        connection,
-        `SELECT Id, ParentRoleId FROM UserRole WHERE Id = ${soqlLiteral(current)} LIMIT 1`
-      );
-      if (!records[0]) {
-        return { unavailable: `UserRole metadata was not returned for role ${current}.` };
-      }
-      current = asString(records[0], 'ParentRoleId');
-    } catch (error) {
-      return { unavailable: errorMessage(error) };
-    }
-  }
-  return false;
-};
-
-const resolveRoleAndOrgMembership = async (
-  connection: Connection,
-  userId: string,
-  directRoleKeys: ReadonlySet<string>,
-  roleAndSubKeys: ReadonlySet<string>,
-  roleAndSubInternalKeys: ReadonlySet<string>,
-  hasOrganizationMember: boolean
-): Promise<MembershipResolution | undefined> => {
-  if (
-    !hasOrganizationMember &&
-    directRoleKeys.size === 0 &&
-    roleAndSubKeys.size === 0 &&
-    roleAndSubInternalKeys.size === 0
-  ) {
-    return undefined;
-  }
-
-  const userInfo = await resolveUserInfo(connection, userId);
-  if ('unavailable' in userInfo) {
-    return { state: 'unavailable', reason: 'effective-membership-unavailable', detail: userInfo.unavailable };
-  }
-
-  const isStandard = userInfo.userType === 'Standard';
-  if (hasOrganizationMember && isStandard) return { state: 'effective' };
-
-  if (userInfo.userRoleId) {
-    const userRoleKey = idKey(userInfo.userRoleId);
-    if (directRoleKeys.has(userRoleKey)) return { state: 'effective' };
-    const effectiveRoleAndSubTargets = new Set<string>([
-      ...roleAndSubKeys,
-      ...(isStandard ? roleAndSubInternalKeys : []),
-    ]);
-    if (effectiveRoleAndSubTargets.size > 0) {
-      const matched = await isDescendantRole(connection, userInfo.userRoleId, effectiveRoleAndSubTargets);
-      if (typeof matched === 'object') {
-        return { state: 'unavailable', reason: 'effective-membership-unavailable', detail: matched.unavailable };
-      }
-      if (matched) return { state: 'effective' };
-    }
-  }
-
-  return undefined;
-};
-
-type NestedGroupClassification = {
-  nextLevel: string[];
-  unresolvedDetail?: string;
-};
-
-const classifyNestedGroups = (
-  nestedGroups: Array<Record<string, unknown>>,
-  directRoleKeys: Set<string>,
-  roleAndSubKeys: Set<string>,
-  roleAndSubInternalKeys: Set<string>,
-  onOrganization: () => void
-): NestedGroupClassification => {
-  const nextLevel: string[] = [];
-  let unresolvedDetail: string | undefined;
-  for (const group of nestedGroups) {
-    const groupId = asString(group, 'Id');
-    const type = asString(group, 'Type');
-    const relatedId = asString(group, 'RelatedId');
-    if (!groupId || !type) {
-      unresolvedDetail ??= 'Nested group metadata was incomplete.';
-      continue;
-    }
-    if (type === 'Regular') {
-      if (group.DoesIncludeBosses === true) {
-        unresolvedDetail ??= 'A nested public group includes bosses via role hierarchy.';
-      }
-      nextLevel.push(groupId);
-    } else if (type === 'Role' && relatedId) {
-      directRoleKeys.add(idKey(relatedId));
-    } else if (type === 'RoleAndSubordinates' && relatedId) {
-      roleAndSubKeys.add(idKey(relatedId));
-    } else if (type === 'RoleAndSubordinatesInternal' && relatedId) {
-      roleAndSubInternalKeys.add(idKey(relatedId));
-    } else if (type === 'Organization') {
-      onOrganization();
-    } else {
-      unresolvedDetail ??= `Unsupported nested group type "${type}" inside ${WARDEN_READ_WRITE_GROUP}.`;
-    }
-  }
-  return { nextLevel, unresolvedDetail };
-};
-
-const collectNextLevelGroups = (
-  members: Array<Record<string, unknown>>,
-  userId: string,
-  visitedGroups: Set<string>
-): { matched: boolean; nestedGroupIds: string[] } => {
-  const nestedGroupIds: string[] = [];
-  for (const member of members) {
-    const memberId = asString(member, 'UserOrGroupId');
-    if (!memberId) continue;
-    if (sameSalesforceId(memberId, userId)) return { matched: true, nestedGroupIds: [] };
-    if (memberId.startsWith('00G') && !visitedGroups.has(idKey(memberId))) {
-      visitedGroups.add(idKey(memberId));
-      nestedGroupIds.push(memberId);
-    }
-  }
-  return { matched: false, nestedGroupIds };
-};
-
-const resolveGroupMembership = async (
-  connection: Connection,
-  rootGroupId: string,
-  rootDoesIncludeBosses: boolean,
-  userId: string
-): Promise<MembershipResolution> => {
-  const visitedGroups = new Set<string>([idKey(rootGroupId)]);
-  let currentLevelGroupIds = [rootGroupId];
-  let depth = 0;
-
-  const directRoleKeys = new Set<string>();
-  const roleAndSubKeys = new Set<string>();
-  const roleAndSubInternalKeys = new Set<string>();
-  let hasOrganizationMember = false;
-  let unresolvedDetail: string | undefined = rootDoesIncludeBosses
-    ? 'wdn_ReadWrite includes bosses via role hierarchy; effective non-membership cannot be confirmed.'
-    : undefined;
-
-  while (currentLevelGroupIds.length > 0) {
-    let members: Array<Record<string, unknown>>;
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      members = await queryByIds(
-        connection,
-        currentLevelGroupIds,
-        (idList) => `SELECT GroupId, UserOrGroupId FROM GroupMember WHERE GroupId IN (${idList})`
-      );
-    } catch (error) {
-      return { state: 'unavailable', reason: 'membership-unavailable', detail: errorMessage(error) };
-    }
-
-    const collected = collectNextLevelGroups(members, userId, visitedGroups);
-    if (collected.matched) return { state: depth === 0 ? 'direct' : 'effective' };
-    if (collected.nestedGroupIds.length === 0) break;
-    if (depth >= MAX_GROUP_DEPTH) {
-      unresolvedDetail ??= `Nested group membership check exceeded max depth (${MAX_GROUP_DEPTH}).`;
-      break;
-    }
-
-    let nestedGroups: Array<Record<string, unknown>>;
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      nestedGroups = await queryByIds(
-        connection,
-        collected.nestedGroupIds,
-        (idList) => `SELECT Id, Type, RelatedId, DoesIncludeBosses FROM Group WHERE Id IN (${idList})`
-      );
-    } catch (error) {
-      unresolvedDetail ??= errorMessage(error);
-      break;
-    }
-
-    const returnedGroupKeys = new Set(
-      nestedGroups.map((group) => asString(group, 'Id')).filter((id): id is string => Boolean(id)).map(idKey)
-    );
-    const missingGroupIds = collected.nestedGroupIds.filter((id) => !returnedGroupKeys.has(idKey(id)));
-    if (missingGroupIds.length > 0) {
-      const preview = missingGroupIds.slice(0, 5).join(', ');
-      const suffix = missingGroupIds.length > 5 ? ', ...' : '';
-      unresolvedDetail ??= `Nested group metadata was not returned for: ${preview}${suffix}.`;
-    }
-
-    const classified = classifyNestedGroups(
-      nestedGroups,
-      directRoleKeys,
-      roleAndSubKeys,
-      roleAndSubInternalKeys,
-      () => {
-        hasOrganizationMember = true;
-      }
-    );
-    unresolvedDetail ??= classified.unresolvedDetail;
-    currentLevelGroupIds = classified.nextLevel;
-    depth += 1;
-  }
-
-  const roleOrOrg = await resolveRoleAndOrgMembership(
-    connection,
-    userId,
-    directRoleKeys,
-    roleAndSubKeys,
-    roleAndSubInternalKeys,
-    hasOrganizationMember
-  );
-  if (roleOrOrg?.state === 'effective' || roleOrOrg?.state === 'unavailable') return roleOrOrg;
-
-  if (unresolvedDetail) {
-    return { state: 'unavailable', reason: 'effective-membership-unavailable', detail: unresolvedDetail };
-  }
-  return { state: 'none' };
-};
 
 const checkSharingModel = async (connection: Connection): Promise<{ sharingModel?: string; unavailable?: string }> => {
   const toolingQuery = (connection as unknown as { tooling?: { query?: (soql: string) => Promise<QueryResult> } })
@@ -601,7 +279,7 @@ const extractErrorCode = (entry: Record<string, unknown>): string | undefined =>
 };
 
 const referencesPersonaApiName = (entry: Record<string, unknown>): boolean => {
-  const target = PERSONA_API_NAME_FIELD_NAME.toLowerCase();
+  const target = PERSONA_API_NAME_FIELD.toLowerCase();
   if (
     Array.isArray(entry.fields) &&
     entry.fields.some((field) => typeof field === 'string' && field.toLowerCase() === target)
@@ -622,7 +300,7 @@ export const isSharingRelatedError = (entry: unknown, context: WriteErrorContext
     code === DUPLICATE_VALUE_CODE &&
     context.objectName === WARDEN_SHARING_CHECK_OBJECT &&
     context.operation === 'upsert' &&
-    context.externalIdField === PERSONA_API_NAME_FIELD_NAME
+    context.externalIdField === PERSONA_API_NAME_FIELD
   ) {
     return referencesPersonaApiName(record);
   }
