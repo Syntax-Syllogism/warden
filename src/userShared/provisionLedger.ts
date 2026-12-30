@@ -59,6 +59,7 @@ const writeProvisionLedger = async (
     personasDoc: options.personasDoc,
     personaIdsByName,
     runId: options.runId,
+    includeTargetApiName: ledgerFields?.has('wdn_Target_Api_Name__c') ?? false,
   });
   await writeBatch(connection, WARDEN_LEDGER_OBJECT, ledgerRows, options.warn, 'ledger', options.checkWriteAccess);
 };

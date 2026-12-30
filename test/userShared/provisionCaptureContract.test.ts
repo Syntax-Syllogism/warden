@@ -95,17 +95,31 @@ describe('applied grant contract with warden-core', () => {
       {
         type: 'Permission Set',
         targetId: permissionSetId,
+        apiName: 'Support_Permissions',
         label: 'Support Permissions',
         refs: ['Support_Permissions'],
       },
       {
         type: 'Permission Set Group',
         targetId: permissionSetGroupId,
+        apiName: 'Support_Access',
         label: 'Support Access',
         refs: ['Support_Access'],
       },
-      { type: 'Public Group', targetId: publicGroupId, label: 'Support Users', refs: ['Support_Users'] },
-      { type: 'Queue', targetId: queueId, label: 'Support Queue', refs: ['Support_Queue'] },
+      {
+        type: 'Public Group',
+        targetId: publicGroupId,
+        apiName: 'Support_Users',
+        label: 'Support Users',
+        refs: ['Support_Users'],
+      },
+      {
+        type: 'Queue',
+        targetId: queueId,
+        apiName: 'Support_Queue',
+        label: 'Support Queue',
+        refs: ['Support_Queue'],
+      },
     ]);
 
     const rows = buildLedgerRows({
@@ -113,6 +127,7 @@ describe('applied grant contract with warden-core', () => {
       result,
       personasDoc: plan.personasDoc,
       personaIdsByName: new Map([['support', 'a-support']]),
+      includeTargetApiName: true,
     });
     expect(
       rows.map((row) => [
@@ -121,12 +136,13 @@ describe('applied grant contract with warden-core', () => {
         row.wdn_Type__c,
         row.wdn_Target_Id__c,
         row.wdn_Target_Label__c,
+        row.wdn_Target_Api_Name__c,
       ])
     ).to.have.deep.members([
-      [userId, 'a-support', 'Permission Set', permissionSetId, 'Support Permissions'],
-      [userId, 'a-support', 'Permission Set Group', permissionSetGroupId, 'Support Access'],
-      [userId, 'a-support', 'Public Group', publicGroupId, 'Support Users'],
-      [userId, 'a-support', 'Queue', queueId, 'Support Queue'],
+      [userId, 'a-support', 'Permission Set', permissionSetId, 'Support Permissions', 'Support_Permissions'],
+      [userId, 'a-support', 'Permission Set Group', permissionSetGroupId, 'Support Access', 'Support_Access'],
+      [userId, 'a-support', 'Public Group', publicGroupId, 'Support Users', 'Support_Users'],
+      [userId, 'a-support', 'Queue', queueId, 'Support Queue', 'Support_Queue'],
     ]);
   });
 });

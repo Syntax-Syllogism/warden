@@ -1,7 +1,7 @@
 import type { Connection } from '@salesforce/core';
 import semver from 'semver';
 
-export const SUPPORTED_WARDEN_BASE_RANGE = '^0.3.0 || ^0.4.0';
+export const SUPPORTED_WARDEN_BASE_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0';
 
 type InstalledPackage = {
   SubscriberPackage?: { Name: string; NamespacePrefix: string | null };

@@ -36,6 +36,7 @@ export const CLI_CONTRACT_USAGE: Record<string, string[]> = {
     'wdn_Type__c',
     'wdn_Target_Id__c',
     'wdn_Target_Label__c',
+    'wdn_Target_Api_Name__c',
     'wdn_Granted_On__c',
     'wdn_Granted_By_Run__c',
     'wdn_Revoked_On__c',

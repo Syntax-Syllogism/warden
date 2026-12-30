@@ -731,7 +731,7 @@
             "actions": ["created", "activated", "assignedPermissionSet"],
             "errors": ["second PSA failed"],
             "grants": [
-              { "type": "Permission Set", "targetId": "0PSA", "label": "PermA", "refs": ["PermA"] }
+              { "type": "Permission Set", "targetId": "0PSA", "apiName": "PermA", "label": "PermA", "refs": ["PermA"] }
             ]
           }
         ],

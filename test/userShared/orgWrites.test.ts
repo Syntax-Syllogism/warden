@@ -306,6 +306,31 @@ describe('connected org writes', () => {
     expect(rows[2].wdn_Target_Label__c).to.equal('0PS-unmatched');
     expect(rows[2]).not.to.have.property('wdn_Persona__c');
     expect(rows[3].wdn_Persona__c).to.equal('a-persona-raw');
+    expect(rows[0]).not.to.have.property('wdn_Target_Api_Name__c');
+  });
+
+  it('writes wdn_Target_Api_Name__c only when the ledger field is available and apiName is present', () => {
+    const base = {
+      grants: [
+        {
+          userId: '005-user',
+          type: 'Permission Set' as const,
+          targetId: '0PS1',
+          apiName: 'Support_PS',
+          label: 'Support',
+        },
+        { userId: '005-user', type: 'Queue' as const, targetId: '00G1', label: 'Queue One' },
+      ],
+      grantedOn: '2026-12-30T00:00:00.000Z',
+    };
+    const withoutField = buildLedgerRows({ ...base, includeTargetApiName: false });
+    expect(withoutField[0]).not.to.have.property('wdn_Target_Api_Name__c');
+    expect(withoutField[0].wdn_Target_Label__c).to.equal('Support');
+
+    const withField = buildLedgerRows({ ...base, includeTargetApiName: true });
+    expect(withField[0].wdn_Target_Api_Name__c).to.equal('Support_PS');
+    expect(withField[0].wdn_Target_Label__c).to.equal('Support');
+    expect(withField[1]).not.to.have.property('wdn_Target_Api_Name__c');
   });
 
   it('preserves provisioned persona provenance for a later revoke lookup', async () => {

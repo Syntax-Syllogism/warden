@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
+### Added
+
+- Write `wdn_Target_Api_Name__c` on provisioned grant ledger rows when the connected org's `warden-base` exposes the field, keeping `wdn_Target_Label__c` as the display label
+- Add `sf warden ledger backfill` (`--dry-run` supported) to fill blank `wdn_Target_Api_Name__c` values on existing ledger rows (including revoked rows) when the connected user has `wdn_Ledger_Maintenance`; deleted targets are left blank and reported
+
+### Changed
+
+- Support `warden-base` 0.5 alongside 0.3 and 0.4, and update to `warden-core` 0.12 and the `warden-base` 0.5.0 contract
+
 ## [0.13.3] - 2026-12-30
 
 ### Changed

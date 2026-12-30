@@ -63,6 +63,7 @@ export type LedgerRow = {
   wdn_Type__c: GrantType;
   wdn_Target_Id__c: string;
   wdn_Target_Label__c: string;
+  wdn_Target_Api_Name__c?: string;
   wdn_Granted_On__c: string;
   wdn_Granted_By_Run__c?: string;
 };
@@ -185,6 +186,7 @@ export const buildLedgerRows = (options: {
   personaIdsByName?: Map<string, string>;
   runId?: string;
   grantedOn?: string;
+  includeTargetApiName?: boolean;
 }): LedgerRow[] => {
   const usersById = new Map(options.result?.users.filter((user) => user.id).map((user) => [user.id as string, user]));
   const rows: LedgerRow[] = [];
@@ -193,6 +195,7 @@ export const buildLedgerRows = (options: {
     const personas = matchingPersonas(user?.personas ?? [], options.personasDoc?.personas, grant);
     const contributingPersonas = personas.length > 0 ? personas : [undefined];
     const label = grant.label ?? grant.targetId;
+    const apiName = options.includeTargetApiName && grant.apiName ? grant.apiName : undefined;
     for (const persona of contributingPersonas) {
       rows.push({
         wdn_User__c: grant.userId,
@@ -202,6 +205,7 @@ export const buildLedgerRows = (options: {
         wdn_Type__c: grant.type,
         wdn_Target_Id__c: grant.targetId,
         wdn_Target_Label__c: label,
+        ...(apiName ? { wdn_Target_Api_Name__c: apiName } : {}),
         wdn_Granted_On__c: options.grantedOn ?? new Date().toISOString(),
         ...(options.runId ? { wdn_Granted_By_Run__c: options.runId } : {}),
       });

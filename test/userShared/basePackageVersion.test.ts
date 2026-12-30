@@ -26,10 +26,13 @@ const setup = (records: object[], failure?: Error) => {
 };
 
 describe('warden-base installed version', () => {
-  it('accepts warden-base 0.4 within the supported range', async () => {
-    const { connection, warnings, warn } = setup([installed(0, 4, 0)]);
-    await warnBasePackageVersion(connection, warn);
-    expect(warnings).to.deep.equal([]);
+  it('accepts warden-base 0.4 and 0.5 within the supported range', async () => {
+    for (const minor of [4, 5]) {
+      const { connection, warnings, warn } = setup([installed(0, minor, 0)]);
+      // eslint-disable-next-line no-await-in-loop
+      await warnBasePackageVersion(connection, warn);
+      expect(warnings).to.deep.equal([]);
+    }
   });
 
   it('accepts 0.3.0.1 and later patches within the supported range', async () => {
@@ -45,13 +48,13 @@ describe('warden-base installed version', () => {
   for (const [major, minor, patch] of [
     [0, 1, 4],
     [0, 2, 0],
-    [0, 5, 0],
+    [0, 6, 0],
   ]) {
     it(`warns and continues for ${major}.${minor}.${patch}`, async () => {
       const { connection, warnings, warn } = setup([installed(major, minor, patch)]);
       await warnBasePackageVersion(connection, warn);
       expect(warnings).to.deep.equal([
-        `Installed warden-base ${major}.${minor}.${patch} is outside Warden's supported range ^0.3.0 || ^0.4.0. ` +
+        `Installed warden-base ${major}.${minor}.${patch} is outside Warden's supported range ^0.3.0 || ^0.4.0 || ^0.5.0. ` +
           'Use a compatible Warden CLI or install a supported warden-base version in the target org. Continuing.',
       ]);
     });
@@ -64,7 +67,7 @@ describe('warden-base installed version', () => {
     ]);
     await warnBasePackageVersion(connection, warn);
     expect(warnings).to.deep.equal([
-      'Installed warden-base version is unknown (supported range ^0.3.0 || ^0.4.0). Continuing with the detected org features.',
+      'Installed warden-base version is unknown (supported range ^0.3.0 || ^0.4.0 || ^0.5.0). Continuing with the detected org features.',
     ]);
   });
 
@@ -76,7 +79,7 @@ describe('warden-base installed version', () => {
 
     expect(statements).to.have.length(1);
     expect(warnings).to.deep.equal([
-      'Could not check the installed warden-base version (supported range ^0.3.0 || ^0.4.0). Continuing. Tooling API unavailable',
+      'Could not check the installed warden-base version (supported range ^0.3.0 || ^0.4.0 || ^0.5.0). Continuing. Tooling API unavailable',
     ]);
 
     await createBaseVersionCheck(connection, warn)();
