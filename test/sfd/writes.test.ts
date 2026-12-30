@@ -792,9 +792,7 @@ describe('sfd warden write operations', () => {
         core: corePlan,
         personaMode: true,
         heldAssignments: [],
-        ledgerProvenance: [
-          { id: 'a0LstaleLedger', userId: '005target', persona: 'stale', targetId: '0PSsupport' },
-        ],
+        ledgerProvenance: [{ id: 'a0LstaleLedger', userId: '005target', persona: 'stale', targetId: '0PSsupport' }],
         removedPersonasByUser: {},
         orgPersonaSelection: { personas: ['support'], allPersonas: false },
       },
@@ -866,9 +864,7 @@ describe('sfd warden write operations', () => {
         core: corePlan,
         personaMode: true,
         heldAssignments: [{ id: 'a0Aassignment', userId: '005target', persona: 'support' }],
-        ledgerProvenance: [
-          { id: 'a0Lplanned', userId: '005target', persona: 'support', targetId: '0PSsupport' },
-        ],
+        ledgerProvenance: [{ id: 'a0Lplanned', userId: '005target', persona: 'support', targetId: '0PSsupport' }],
         removedPersonasByUser: { '005target': ['support'] },
       },
     };
@@ -1243,11 +1239,10 @@ describe('sfd warden write operation parity and safety', () => {
     expect(await UserProvision.run(['--json'])).to.deep.equal(operationResult);
   });
 
-  it('provision carries ledger reference capture through JSON and writes it after apply', async () => {
+  it('provision writes applied grants after loading a legacy JSON plan', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'warden-sfd-provision-ledger-'));
     writeFileSync(join(directory, 'users.json'), JSON.stringify({ users: [] }));
     const operation = writeOperation('warden.provision');
-    const assignmentCreate = sinon.stub().resolves([{ success: true, id: '0Pa-assignment' }]);
     const ledgerCreate = sinon.stub().resolves([{ success: true, id: 'a-ledger' }]);
     const conn = {
       describe: sinon
@@ -1255,37 +1250,30 @@ describe('sfd warden write operation parity and safety', () => {
         .callsFake(async (objectName: string) =>
           objectName === 'wdn_Provisioned_Grant__c' ? { name: objectName, fields: [] } : { name: undefined, fields: [] }
         ),
-      query: sinon
-        .stub()
-        .callsFake(async (soql: string) =>
-          soql.includes('FROM PermissionSet') ? { records: [{ Id: '0PS-support', Name: 'Support' }] } : { records: [] }
-        ),
-      sobject: sinon.stub().callsFake((objectName: string) => ({
-        create: objectName === 'PermissionSetAssignment' ? assignmentCreate : ledgerCreate,
-      })),
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate }),
     };
-    sinon.stub(provision, 'plan').callsFake(async (connection) => {
-      await connection.query("SELECT Id, Name FROM PermissionSet WHERE Name = 'Support'");
-      return provisionPlan();
-    });
-    sinon.stub(provision, 'apply').callsFake(async (connection) => {
-      await connection
-        .sobject('PermissionSetAssignment')
-        .create([{ AssigneeId: '005target', PermissionSetId: '0PS-support' }]);
-      return provisionResult();
-    });
+    const expected = provisionResult();
+    expected.users[0].id = '005target';
+    expected.users[0].grants = [{ type: 'Permission Set', targetId: '0PS-support', label: 'Support' }];
+    sinon.stub(provision, 'plan').resolves(provisionPlan());
+    sinon.stub(provision, 'apply').resolves(expected);
 
     const plan = await operation.plan(
       conn as never,
       { usersDef: 'users.json', personaSource: 'file' },
       context(directory)
     );
-    expect(plan.ledger).to.not.equal(undefined);
-    const roundTrippedPlan = JSON.parse(JSON.stringify(plan)) as typeof plan;
+    const ledger = { personasDoc: { personas: {} } };
+    expect(plan.ledger).to.deep.equal(ledger);
+    const legacyPlan = {
+      ...plan,
+      ledger: { ...ledger, capture: { labelsByTypeAndId: [], referenceIdsByType: [], groupTypesById: [] } },
+    };
+    const roundTrippedPlan = JSON.parse(JSON.stringify(legacyPlan)) as typeof plan;
     const result = await operation.apply(conn as never, roundTrippedPlan, context(directory));
 
     expect(result).to.deep.include({ personaSource: 'file (no --personas-def)' });
-    expect(assignmentCreate.calledOnce).to.equal(true);
     expect(ledgerCreate.calledOnce).to.equal(true);
     const ledgerRows = ledgerCreate.firstCall.args[0] as Array<Record<string, unknown>>;
     expect(ledgerRows[0]).to.deep.include({
@@ -1300,7 +1288,6 @@ describe('sfd warden write operation parity and safety', () => {
     const directory = mkdtempSync(join(tmpdir(), 'warden-sfd-provision-ledger-failure-'));
     writeFileSync(join(directory, 'users.json'), JSON.stringify({ users: [] }));
     const operation = writeOperation('warden.provision');
-    const assignmentCreate = sinon.stub().resolves([{ success: true, id: '0Pa-assignment' }]);
     const ledgerCreate = sinon.stub().rejects(new Error('ledger unavailable'));
     const conn = {
       describe: sinon
@@ -1308,27 +1295,15 @@ describe('sfd warden write operation parity and safety', () => {
         .callsFake(async (objectName: string) =>
           objectName === 'wdn_Provisioned_Grant__c' ? { name: objectName, fields: [] } : { name: undefined, fields: [] }
         ),
-      query: sinon
-        .stub()
-        .callsFake(async (soql: string) =>
-          soql.includes('FROM PermissionSet') ? { records: [{ Id: '0PS-support', Name: 'Support' }] } : { records: [] }
-        ),
-      sobject: sinon.stub().callsFake((objectName: string) => ({
-        create: objectName === 'PermissionSetAssignment' ? assignmentCreate : ledgerCreate,
-      })),
+      query: sinon.stub().resolves({ records: [] }),
+      sobject: sinon.stub().withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate }),
     };
-    const expected = provisionResult(true, 1);
+    const expected = provisionResult(false, 1);
+    expected.users[0].id = '005target';
+    expected.users[0].grants = [{ type: 'Permission Set', targetId: '0PS-support', label: 'Support' }];
     expect(expected.summary.failed).to.equal(1);
-    sinon.stub(provision, 'plan').callsFake(async (connection) => {
-      await connection.query("SELECT Id, Name FROM PermissionSet WHERE Name = 'Support'");
-      return provisionPlan();
-    });
-    sinon.stub(provision, 'apply').callsFake(async (connection) => {
-      await connection
-        .sobject('PermissionSetAssignment')
-        .create([{ AssigneeId: '005target', PermissionSetId: '0PS-support' }]);
-      return expected;
-    });
+    sinon.stub(provision, 'plan').resolves(provisionPlan());
+    sinon.stub(provision, 'apply').resolves(expected);
 
     const plan = await operation.plan(
       conn as never,
@@ -1345,11 +1320,10 @@ describe('sfd warden write operation parity and safety', () => {
     expect(applyContext.notices).to.deep.include('Warden org ledger batch 1/1 write failed: ledger unavailable');
   });
 
-  it('provision flushes captured grants before propagating a core apply failure', async () => {
+  it('provision skips the ledger and propagates a core apply failure', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'warden-sfd-provision-ledger-core-failure-'));
     writeFileSync(join(directory, 'users.json'), JSON.stringify({ users: [] }));
     const operation = writeOperation('warden.provision');
-    const assignmentCreate = sinon.stub().resolves([{ success: true, id: '0Pa-assignment' }]);
     const ledgerCreate = sinon.stub().resolves([{ success: true, id: 'a-ledger' }]);
     const conn = {
       tooling: installedWardenBaseTooling,
@@ -1359,18 +1333,11 @@ describe('sfd warden write operation parity and safety', () => {
           objectName === 'wdn_Provisioned_Grant__c' ? { name: objectName, fields: [] } : { name: undefined, fields: [] }
         ),
       query: sinon.stub().resolves({ records: [] }),
-      sobject: sinon.stub().callsFake((objectName: string) => ({
-        create: objectName === 'PermissionSetAssignment' ? assignmentCreate : ledgerCreate,
-      })),
+      sobject: sinon.stub().withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate }),
     };
     sinon.stub(provision, 'plan').resolves(provisionPlan());
     const originalError = new Error('core apply failed');
-    sinon.stub(provision, 'apply').callsFake(async (connection) => {
-      await connection
-        .sobject('PermissionSetAssignment')
-        .create([{ AssigneeId: '005target', PermissionSetId: '0PS-support' }]);
-      throw originalError;
-    });
+    sinon.stub(provision, 'apply').rejects(originalError);
 
     const plan = await operation.plan(
       conn as never,
@@ -1385,14 +1352,10 @@ describe('sfd warden write operation parity and safety', () => {
     } catch (error) {
       expect(error).to.equal(originalError);
       expect((error as { retryable?: string }).retryable).to.equal('unsafe');
-      expect(ledgerCreate.calledOnce).to.equal(true);
+      expect(ledgerCreate.notCalled).to.equal(true);
     }
-    const ledgerRows = ledgerCreate.firstCall.args[0] as Array<Record<string, unknown>>;
-    expect(ledgerRows).to.have.length(1);
-    expect(ledgerRows[0]).to.include({ ['wdn_User__c']: '005target', ['wdn_Target_Id__c']: '0PS-support' });
-    expect(ledgerRows[0]).not.to.have.property('wdn_Persona__c');
     expect(applyContext.notices).to.deep.equal([
-      'Warden org ledger persona attribution is unavailable because provisioning apply did not return a result.',
+      'Warden skipped the org ledger because provisioning apply did not return a result.',
     ]);
   });
 
@@ -1406,7 +1369,6 @@ describe('sfd warden write operation parity and safety', () => {
       })
     );
     const operation = writeOperation('warden.provision');
-    const assignmentCreate = sinon.stub().resolves([{ success: true, id: '0Pa-assignment' }]);
     const ledgerCreate = sinon.stub().resolves([{ success: true, id: 'a-ledger' }]);
     const conn = {
       describe: sinon
@@ -1417,14 +1379,11 @@ describe('sfd warden write operation parity and safety', () => {
             : { name: undefined, fields: [] }
         ),
       query: sinon.stub().callsFake(async (soql: string) => {
-        if (soql.includes('FROM PermissionSet')) return { records: [{ Id: '0PS-support', Name: 'Support' }] };
         if (soql.includes('FROM wdn_Persona__c'))
           return { records: [{ Id: 'a-support', ['wdn_Api_Name__c']: 'support' }] };
         return { records: [] };
       }),
-      sobject: sinon.stub().callsFake((objectName: string) => ({
-        create: objectName === 'PermissionSetAssignment' ? assignmentCreate : ledgerCreate,
-      })),
+      sobject: sinon.stub().withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate }),
     };
     const expected = {
       ...provisionResult(),
@@ -1433,19 +1392,12 @@ describe('sfd warden write operation parity and safety', () => {
           ...provisionResult().users[0],
           id: '005target',
           personas: ['support', 'missing'],
+          grants: [{ type: 'Permission Set', targetId: '0PS-support', refs: ['Support'] }],
         },
       ],
     } as ProvisionResult;
-    sinon.stub(provision, 'plan').callsFake(async (connection) => {
-      await connection.query("SELECT Id, Name FROM PermissionSet WHERE Name = 'Support'");
-      return provisionPlan();
-    });
-    sinon.stub(provision, 'apply').callsFake(async (connection) => {
-      await connection
-        .sobject('PermissionSetAssignment')
-        .create([{ AssigneeId: '005target', PermissionSetId: '0PS-support' }]);
-      return expected;
-    });
+    sinon.stub(provision, 'plan').resolves(provisionPlan());
+    sinon.stub(provision, 'apply').resolves(expected);
 
     const plan = await operation.plan(
       conn as never,

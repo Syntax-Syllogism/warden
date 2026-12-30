@@ -729,7 +729,10 @@
             "matched": false,
             "status": "failed",
             "actions": ["created", "activated", "assignedPermissionSet"],
-            "errors": ["second PSA failed"]
+            "errors": ["second PSA failed"],
+            "grants": [
+              { "type": "Permission Set", "targetId": "0PSA", "label": "PermA", "refs": ["PermA"] }
+            ]
           }
         ],
         "personaSource": "file (<fixture>/personas-psa-partial.json) [default]"

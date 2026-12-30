@@ -11,7 +11,7 @@ This page is for admins who want Warden to leave an audit trail in the org. `sf 
 
 On a live run, Warden checks for the ledger and Run objects with separate `describe` calls. The package has no namespace and uses the `wdn_` prefix.
 
-- **`wdn_Provisioned_Grant__c`** (the ledger). If the object exists, Warden writes one row for each permission set, permission set group, public group, or queue assignment the run created. If several personas asked for the same grant, you get one row per persona. When the ledger exposes `wdn_Persona__c` and Warden can resolve the persona in the org, the row stores its Id. Rows carry the target label when the org supplied one, and the target Id otherwise. If Warden cannot determine the group type for captured memberships, it records them as Public Group and warns once per ledger write that queue grants may be mislabelled.
+- **`wdn_Provisioned_Grant__c`** (the ledger). If the object exists, Warden writes one row for each permission set, permission set group, public group, or queue assignment the run created. If several personas asked for the same grant, you get one row per persona. When the ledger exposes `wdn_Persona__c` and Warden can resolve the persona in the org, the row stores its Id. Warden uses the applied grants returned by warden-core. Each row uses the grant's label when available and its target Id otherwise.
 - **`wdn_Reconciliation_Run__c`**. With `--log-to-org`, Warden creates a Run record after planning and any required warning confirmation, before applying provisioning changes, and updates its counts afterward. Declining the warnings creates no Run, ledger, or Item records. The Run records the CLI version, the invoking OS user, the CI job, the definition path, and the definition repository SHA when known.
 - **`wdn_Reconciliation_Item__c`**. With `--log-to-org --log-detail full`, Warden tries to write one Item for each provision action, related-record result, and error, plus one for each user with no reported item. Warden finds out whether the Item object exists by attempting the write, not by a separate `describe`. The default `summary` detail writes the Run header and counts, and no Items.
 
@@ -19,7 +19,7 @@ Item Category is one of six values: `Permission Set`, `Permission Set Group`, `P
 
 The ledger and the Run log are independent. `--log-to-org` needs the Run object; the ledger doesn't need that flag. If `describe` can't confirm an object, that part is skipped and provisioning carries on. If an Item can't be saved, Warden warns and continues.
 
-If provisioning throws during apply, both the CLI and sfd try to write the grants already captured. Those rows have no persona attribution because apply returned no result. If the CLI created a Run, it records the planned user count, the number of distinct users with captured grants, and an error count of one. Warden attempts these writes before reporting the original error.
+If apply returns a partial result, Warden records its completed grants, including grants for users whose provisioning failed. If apply throws before returning a result, Warden warns and skips the ledger. If the CLI created a Run, it records the planned user count, an applied count of zero, and an error count of one before reporting the original error.
 
 ## Flags and safety rules
 
@@ -78,7 +78,7 @@ It prints one line, `[OK]`, `[N/A]`, `[UNAVAILABLE]`, or `[ERROR]`, plus a hint 
 
 ## Installed warden-base version
 
-Warden supports warden-base `^0.3.0`. Before a live audit write, it reads the installed warden-base version from the org and prints a warning if that version is outside the supported range. It also warns when the version can't be read, the lookup fails, or the org has no installed warden-base version (for example, one deployed from source). In each case Warden continues. The warning doesn't change the result or exit code. The check doesn't run in `--dry-run`.
+Warden supports warden-base `0.3.x` and `0.4.x`. Before a live audit write, it reads the installed warden-base version from the org and prints a warning if that version is outside the supported range. It also warns when the version can't be read, the lookup fails, or the org has no installed warden-base version (for example, one deployed from source). In each case Warden continues. The warning doesn't change the result or exit code. The check doesn't run in `--dry-run`.
 
 ## Known limits
 

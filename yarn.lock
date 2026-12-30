@@ -1772,15 +1772,15 @@
     "@syntax-syllogism/agent-setup" "^0.2.0"
     unist-util-visit "^5.0.0"
 
-"@syntax-syllogism/warden-base-contract@^0.3.0":
-  version "0.3.0"
-  resolved "https://registry.yarnpkg.com/@syntax-syllogism/warden-base-contract/-/warden-base-contract-0.3.0.tgz#a46fb10fd13d08ff2f0186d23871fad667753151"
-  integrity sha512-R3Pa1s4XGzqyT5AolaOP5Wy6BWuUGMuCbAHKSG5+ZuqBHJH8pmns/QMAardbQiPTwi8/VBjuKPcLGJWkC3Ey5Q==
+"@syntax-syllogism/warden-base-contract@^0.4.0":
+  version "0.4.0"
+  resolved "https://registry.yarnpkg.com/@syntax-syllogism/warden-base-contract/-/warden-base-contract-0.4.0.tgz#39203fc860cd2b667674879e3f5a5ef83aaef18a"
+  integrity sha512-T4ue3fKukFrREFEt65Y5g2NWmC6SY3DEnIMFWpZ9XC5okLbFc2S7bnFRS7ux5bHeSMXEYIkXr4ImTiHn+OQIPA==
 
-"@syntax-syllogism/warden-core@^0.9.0":
-  version "0.9.0"
-  resolved "https://registry.yarnpkg.com/@syntax-syllogism/warden-core/-/warden-core-0.9.0.tgz#04b49d6fced54e1965a7496f260ee850e49fd71b"
-  integrity sha512-iFg7MnjnwDoERn/xrXKj3bFH4pnwFBLdz5qCr+YS6fpZyDQxGmes91p/poxMkj43mssOLkHrBNsmqUVs5eJgAg==
+"@syntax-syllogism/warden-core@^0.11.0":
+  version "0.11.0"
+  resolved "https://registry.yarnpkg.com/@syntax-syllogism/warden-core/-/warden-core-0.11.0.tgz#73c7e32544488b8883dc1d208840de7acf60da51"
+  integrity sha512-0boGDy2FxaUBFRsCUn1SOtiop4O8liT491WV29niSYWDtdkLzxLgCreygQGqo/3+FPhA168MfogctTnPKJYobg==
   dependencies:
     "@salesforce/core" "^9"
     zod "^4"

@@ -1,43 +1,197 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { format, stripVTControlCharacters } from 'node:util';
 import { expect } from 'chai';
 
 describe('warden process-level output', () => {
-  it('does not expose its shared command base class as warden base', () => {
-    const repoRoot = process.cwd();
-    const child = spawnSync(
+  const repoRoot = process.cwd();
+  let build: string;
+  let execute: typeof import('@oclif/core').execute;
+  let Exit: { exit(code?: number): void };
+  let provisionClass: { prototype: object };
+  let diffClass: { prototype: object };
+  let wardenProvision: object;
+  let preloadRun = 0;
+
+  before(async () => {
+    // Compile once so each command invocation does not pay ts-node's startup cost.
+    const cache = join(repoRoot, 'node_modules', '.cache');
+    mkdirSync(cache, { recursive: true });
+    build = mkdtempSync(join(cache, 'warden-process-test-'));
+    const compiled = spawnSync(
       process.execPath,
       [
-        '--loader',
-        'ts-node/esm',
-        '--no-warnings=ExperimentalWarning',
-        join(repoRoot, 'bin/dev.js'),
-        'warden',
-        '--help',
+        join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc'),
+        '-p',
+        join(repoRoot, 'tsconfig.json'),
+        '--outDir',
+        join(build, 'lib'),
+        '--declaration',
+        'false',
+        '--declarationMap',
+        'false',
+        '--sourceMap',
+        'false',
+        '--noCheck',
+        '--incremental',
+        'false',
+        '--pretty',
+        'false',
       ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: {
-          ...process.env,
-          FORCE_COLOR: '0',
-          NODE_V8_COVERAGE: undefined,
-          SF_DISABLE_LOG_FILE: 'true',
-        },
-      }
+      { cwd: repoRoot, encoding: 'utf8' }
     );
+    if (compiled.error || compiled.status !== 0) {
+      throw new Error(
+        `Failed to compile the CLI for tests.\n${compiled.error?.stack ?? ''}${compiled.stdout}${compiled.stderr}`
+      );
+    }
+    cpSync(join(repoRoot, 'package.json'), join(build, 'package.json'));
+    cpSync(join(repoRoot, 'messages'), join(build, 'messages'), { recursive: true });
+    cpSync(join(repoRoot, 'skills'), join(build, 'skills'), { recursive: true });
+    mkdirSync(join(build, 'bin'));
+    cpSync(join(repoRoot, 'bin', 'run.js'), join(build, 'bin', 'run.js'));
+
+    const oclif = await import('@oclif/core');
+    execute = oclif.execute;
+    const handle = (await import(
+      pathToFileURL(join(repoRoot, 'node_modules', '@oclif', 'core', 'lib', 'errors', 'handle.js')).href
+    )) as { Exit: { exit(code?: number): void } };
+    Exit = handle.Exit;
+
+    provisionClass = (
+      (await import(pathToFileURL(join(build, 'lib', 'commands', 'warden', 'provision.js')).href)) as {
+        default: { prototype: object };
+      }
+    ).default;
+    diffClass = (
+      (await import(pathToFileURL(join(build, 'lib', 'commands', 'warden', 'diff.js')).href)) as {
+        default: { prototype: object };
+      }
+    ).default;
+    const core = (await import(
+      pathToFileURL(join(repoRoot, 'node_modules', '@syntax-syllogism', 'warden-core', 'lib', 'index.js')).href
+    )) as { provision: object };
+    wardenProvision = core.provision;
+
+    // Load oclif's config and command modules once outside any measured test.
+    const runtimeConsole = globalThis.console;
+    const ownLog = Object.getOwnPropertyDescriptor(runtimeConsole, 'log');
+    const ownError = Object.getOwnPropertyDescriptor(runtimeConsole, 'error');
+    runtimeConsole.log = () => {};
+    runtimeConsole.error = () => {};
+    try {
+      await execute({ dir: pathToFileURL(join(build, 'bin', 'run.js')).href, args: ['warden', '--help'] });
+      await execute({
+        dir: pathToFileURL(join(build, 'bin', 'run.js')).href,
+        args: ['warden', 'provision', '--help'],
+      });
+      await execute({ dir: pathToFileURL(join(build, 'bin', 'run.js')).href, args: ['warden', 'diff', '--help'] });
+    } finally {
+      if (ownLog) Object.defineProperty(runtimeConsole, 'log', ownLog);
+      else Reflect.deleteProperty(runtimeConsole, 'log');
+      if (ownError) Object.defineProperty(runtimeConsole, 'error', ownError);
+      else Reflect.deleteProperty(runtimeConsole, 'error');
+    }
+  });
+
+  after(() => rmSync(build, { recursive: true, force: true }));
+
+  const descriptors = (target: object) => Object.getOwnPropertyDescriptors(target);
+  const restore = (target: object, saved: PropertyDescriptorMap) => {
+    for (const key of Reflect.ownKeys(target)) {
+      if (!Reflect.has(saved, key)) Reflect.deleteProperty(target, key);
+    }
+    Object.defineProperties(target, saved);
+  };
+
+  async function runCli(
+    args: string[],
+    { preload, cwd = repoRoot }: { preload?: string; cwd?: string } = {}
+  ): Promise<{ error: Error | undefined; status: number; stdout: string; stderr: string }> {
+    const oldEnv = new Map<string, string | undefined>();
+    const setEnv = (key: string, value: string) => {
+      if (!oldEnv.has(key)) oldEnv.set(key, process.env[key]);
+      process.env[key] = value;
+    };
+    const oldCwd = Object.getOwnPropertyDescriptor(process, 'cwd');
+    const oldArgv = process.argv;
+    const oldExitCode = process.exitCode;
+    const runtimeConsole = globalThis.console;
+    const ownLog = Object.getOwnPropertyDescriptor(runtimeConsole, 'log');
+    const ownError = Object.getOwnPropertyDescriptor(runtimeConsole, 'error');
+    const oldExit = Object.getOwnPropertyDescriptor(Exit, 'exit');
+    const provisionSaved = descriptors(provisionClass.prototype);
+    const diffSaved = descriptors(diffClass.prototype);
+    const wardenSaved = descriptors(wardenProvision);
+    let stdout = '';
+    let stderr = '';
+    let exitStatus: number | undefined;
+    let status: number | undefined;
+    let failure: unknown;
+
+    try {
+      setEnv('FORCE_COLOR', '0');
+      setEnv('SF_DISABLE_LOG_FILE', 'true');
+      setEnv('NODE_ENV', 'production');
+      process.argv = [process.execPath, join(build, 'bin', 'run.js'), ...args];
+      Object.defineProperty(process, 'cwd', { value: () => cwd, configurable: true });
+      process.exitCode = undefined;
+      runtimeConsole.log = (...values: unknown[]) => {
+        stdout += `${stripVTControlCharacters(format(...(values as Parameters<typeof format>)))}\n`;
+      };
+      runtimeConsole.error = (...values: unknown[]) => {
+        stderr += `${stripVTControlCharacters(format(...(values as Parameters<typeof format>)))}\n`;
+      };
+      Exit.exit = (code = 0) => {
+        exitStatus = code;
+      };
+      if (preload) {
+        await import(`${pathToFileURL(preload).href}?run=${preloadRun++}`);
+      }
+      try {
+        await execute({ dir: pathToFileURL(join(build, 'bin', 'run.js')).href, args });
+      } catch (error) {
+        failure = error;
+      }
+    } finally {
+      const code = process.exitCode;
+      status = exitStatus ?? (typeof code === 'number' ? code : 0);
+      restore(provisionClass.prototype, provisionSaved);
+      restore(diffClass.prototype, diffSaved);
+      restore(wardenProvision, wardenSaved);
+      if (oldExit) Object.defineProperty(Exit, 'exit', oldExit);
+      if (ownLog) Object.defineProperty(runtimeConsole, 'log', ownLog);
+      else Reflect.deleteProperty(runtimeConsole, 'log');
+      if (ownError) Object.defineProperty(runtimeConsole, 'error', ownError);
+      else Reflect.deleteProperty(runtimeConsole, 'error');
+      if (oldCwd) Object.defineProperty(process, 'cwd', oldCwd);
+      process.argv = oldArgv;
+      process.exitCode = oldExitCode;
+      for (const [key, value] of oldEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    if (failure !== undefined) {
+      if (failure instanceof Error) throw failure;
+      throw new Error('CLI execution failed');
+    }
+    const error: Error | undefined = undefined;
+    return { error, status: status ?? 0, stdout, stderr };
+  }
+
+  it('does not expose its shared command base class as warden base', async () => {
+    const child = await runCli(['warden', '--help']);
 
     expect(child.error, child.error?.stack).to.equal(undefined);
     expect(child.status).to.equal(0);
     expect(child.stdout).to.not.include('warden base');
   });
 
-  it('keeps the global json envelope successful while returning exit code 1 for partial failure', () => {
-    const repoRoot = process.cwd();
+  it('keeps the global json envelope successful while returning exit code 1 for partial failure', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'warden-process-test-'));
     const usersPath = join(dir, 'users.json');
     const personasPath = join(dir, 'personas.json');
@@ -45,7 +199,7 @@ describe('warden process-level output', () => {
     writeFileSync(usersPath, JSON.stringify({ users: [] }));
     writeFileSync(personasPath, JSON.stringify({ personas: {} }));
 
-    const provisionCommand = pathToFileURL(join(repoRoot, 'src/commands/warden/provision.js')).href;
+    const provisionCommand = pathToFileURL(join(build, 'lib/commands/warden/provision.js')).href;
     const provisionUseCase = pathToFileURL(
       join(repoRoot, 'node_modules/@syntax-syllogism/warden-core/lib/index.js')
     ).href;
@@ -85,14 +239,8 @@ provision.apply = async () => ({
       `.trim()
     );
 
-    const child = spawnSync(
-      process.execPath,
+    const child = await runCli(
       [
-        '--loader',
-        'ts-node/esm',
-        '--import',
-        pathToFileURL(preloadPath).href,
-        join(repoRoot, 'bin/dev.js'),
         'warden',
         'provision',
         '--target-org',
@@ -103,17 +251,7 @@ provision.apply = async () => ({
         personasPath,
         '--json',
       ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: {
-          ...process.env,
-          FORCE_COLOR: '0',
-          NODE_V8_COVERAGE: undefined,
-          SF_DISABLE_LOG_FILE: 'true',
-        },
-      }
+      { preload: preloadPath }
     );
 
     expect(child.error, child.error?.stack).to.equal(undefined);
@@ -127,12 +265,11 @@ provision.apply = async () => ({
     expect(envelope.result.summary.failed).to.equal(1);
   });
 
-  it('converts core validation errors to the sf json error envelope', () => {
-    const repoRoot = process.cwd();
+  it('converts core validation errors to the sf json error envelope', async () => {
     const personaPath = join(mkdtempSync(join(tmpdir(), 'warden-process-core-error-test-')), 'personas.json');
     writeFileSync(personaPath, JSON.stringify({ personas: { invalid: [] } }));
     const preloadPath = join(mkdtempSync(join(tmpdir(), 'warden-process-error-test-')), 'preload.mjs');
-    const provisionCommand = pathToFileURL(join(repoRoot, 'src/commands/warden/provision.js')).href;
+    const provisionCommand = pathToFileURL(join(build, 'lib/commands/warden/provision.js')).href;
     writeFileSync(
       preloadPath,
       `
@@ -158,25 +295,7 @@ UserProvision.prototype.jsonEnabled = () => true;
       `.trim()
     );
 
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--loader',
-        'ts-node/esm',
-        '--import',
-        pathToFileURL(preloadPath).href,
-        join(repoRoot, 'bin/dev.js'),
-        'warden',
-        'provision',
-        '--json',
-      ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: { ...process.env, FORCE_COLOR: '0', NODE_V8_COVERAGE: undefined, SF_DISABLE_LOG_FILE: 'true' },
-      }
-    );
+    const child = await runCli(['warden', 'provision', '--json'], { preload: preloadPath });
 
     expect(child.error, child.error?.stack).to.equal(undefined);
     expect(child.status).to.equal(1);
@@ -212,10 +331,9 @@ UserProvision.prototype.jsonEnabled = () => true;
     expect(envelope).to.deep.equal(expected);
   };
 
-  it('keeps the invalid persona JSON golden stable', () => {
-    const repoRoot = process.cwd();
+  it('keeps the invalid persona JSON golden stable', async () => {
     const preloadPath = join(mkdtempSync(join(tmpdir(), 'warden-process-golden-test-')), 'preload.mjs');
-    const provisionCommand = pathToFileURL(join(repoRoot, 'src/commands/warden/provision.js')).href;
+    const provisionCommand = pathToFileURL(join(build, 'lib/commands/warden/provision.js')).href;
     writeFileSync(
       preloadPath,
       `
@@ -241,25 +359,7 @@ UserProvision.prototype.jsonEnabled = () => true;
       `.trim()
     );
 
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--loader',
-        'ts-node/esm',
-        '--import',
-        pathToFileURL(preloadPath).href,
-        join(repoRoot, 'bin/dev.js'),
-        'warden',
-        'provision',
-        '--json',
-      ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: { ...process.env, FORCE_COLOR: '0', NODE_V8_COVERAGE: undefined, SF_DISABLE_LOG_FILE: 'true' },
-      }
-    );
+    const child = await runCli(['warden', 'provision', '--json'], { preload: preloadPath });
 
     expect(child.error, child.error?.stack).to.equal(undefined);
     expect(child.status).to.equal(1);
@@ -276,10 +376,9 @@ UserProvision.prototype.jsonEnabled = () => true;
     });
   });
 
-  it('keeps the malformed JSON input golden stable', () => {
-    const repoRoot = process.cwd();
+  it('keeps the malformed JSON input golden stable', async () => {
     const preloadPath = join(mkdtempSync(join(tmpdir(), 'warden-process-golden-json-test-')), 'preload.mjs');
-    const provisionCommand = pathToFileURL(join(repoRoot, 'src/commands/warden/provision.js')).href;
+    const provisionCommand = pathToFileURL(join(build, 'lib/commands/warden/provision.js')).href;
     writeFileSync(
       preloadPath,
       `
@@ -305,25 +404,7 @@ UserProvision.prototype.jsonEnabled = () => true;
       `.trim()
     );
 
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--loader',
-        'ts-node/esm',
-        '--import',
-        pathToFileURL(preloadPath).href,
-        join(repoRoot, 'bin/dev.js'),
-        'warden',
-        'provision',
-        '--json',
-      ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: { ...process.env, FORCE_COLOR: '0', NODE_V8_COVERAGE: undefined, SF_DISABLE_LOG_FILE: 'true' },
-      }
-    );
+    const child = await runCli(['warden', 'provision', '--json'], { preload: preloadPath });
 
     expect(child.error, child.error?.stack).to.equal(undefined);
     expect(child.status).to.equal(1);
@@ -340,10 +421,9 @@ UserProvision.prototype.jsonEnabled = () => true;
     });
   });
 
-  it('keeps the --output plus --json conflict golden stable', () => {
-    const repoRoot = process.cwd();
+  it('keeps the --output plus --json conflict golden stable', async () => {
     const preloadPath = join(mkdtempSync(join(tmpdir(), 'warden-process-golden-output-test-')), 'preload.mjs');
-    const provisionCommand = pathToFileURL(join(repoRoot, 'src/commands/warden/provision.js')).href;
+    const provisionCommand = pathToFileURL(join(build, 'lib/commands/warden/provision.js')).href;
     writeFileSync(
       preloadPath,
       `
@@ -369,25 +449,7 @@ UserProvision.prototype.jsonEnabled = () => true;
       `.trim()
     );
 
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--loader',
-        'ts-node/esm',
-        '--import',
-        pathToFileURL(preloadPath).href,
-        join(repoRoot, 'bin/dev.js'),
-        'warden',
-        'provision',
-        '--json',
-      ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: { ...process.env, FORCE_COLOR: '0', NODE_V8_COVERAGE: undefined, SF_DISABLE_LOG_FILE: 'true' },
-      }
-    );
+    const child = await runCli(['warden', 'provision', '--json'], { preload: preloadPath });
 
     expect(child.error, child.error?.stack).to.equal(undefined);
     expect(child.status).to.equal(1);
@@ -405,10 +467,9 @@ UserProvision.prototype.jsonEnabled = () => true;
     });
   });
 
-  it('keeps the unknown diff target golden stable', () => {
-    const repoRoot = process.cwd();
+  it('keeps the unknown diff target golden stable', async () => {
     const preloadPath = join(mkdtempSync(join(tmpdir(), 'warden-process-golden-diff-test-')), 'preload.mjs');
-    const diffCommand = pathToFileURL(join(repoRoot, 'src/commands/warden/diff.js')).href;
+    const diffCommand = pathToFileURL(join(build, 'lib/commands/warden/diff.js')).href;
     writeFileSync(
       preloadPath,
       `
@@ -427,25 +488,7 @@ UserDiff.prototype.jsonEnabled = () => true;
       `.trim()
     );
 
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--loader',
-        'ts-node/esm',
-        '--import',
-        pathToFileURL(preloadPath).href,
-        join(repoRoot, 'bin/dev.js'),
-        'warden',
-        'diff',
-        '--json',
-      ],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: { ...process.env, FORCE_COLOR: '0', NODE_V8_COVERAGE: undefined, SF_DISABLE_LOG_FILE: 'true' },
-      }
-    );
+    const child = await runCli(['warden', 'diff', '--json'], { preload: preloadPath });
 
     expect(child.error, child.error?.stack).to.equal(undefined);
     expect(child.status).to.equal(1);

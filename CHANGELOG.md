@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-30
+
+### Changed
+
+- Support warden-base 0.4 alongside 0.3, so an org on either version no longer gets the unsupported-version warning
+- Update to `warden-core` 0.11 and the warden-base 0.4.0 contract
+- The provisioning audit ledger records each target's display label in Target Label. Permission sets previously recorded the API name and permission set groups the record Id; rows written by earlier versions are unchanged
+- The provisioning audit ledger is now built from the grants that were actually applied
+
+### Fixed
+
+- Moved the warden-base-contract dependency to devDependencies so it is no longer a runtime dependency
+
 ## [0.13.2] - 2026-12-24
 
 ### Changed

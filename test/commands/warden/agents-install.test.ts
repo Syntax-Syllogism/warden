@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { format, stripVTControlCharacters } from 'node:util';
 import { expect } from 'chai';
 import { parseInteractiveOutput, parseSkillsJsonResult, skillsVersion } from '../../../src/agents/skills.js';
 
@@ -21,12 +23,107 @@ const closing = '<!-- warden:agents:end -->';
 const repo = process.cwd();
 
 describe('warden agents install', () => {
+  let build: string;
   let fixture: string;
   let project: string;
   let agents: string;
   let calls: string;
   let launcher: string;
-  let preload: string;
+  let execute: typeof import('@oclif/core').execute;
+  let Exit: { exit(code?: number): void };
+  let patchCore: () => void;
+  let restoreCore: () => void;
+
+  before(async () => {
+    // Compile once so each CLI invocation does not pay ts-node's startup cost.
+    const cache = join(repo, 'node_modules', '.cache');
+    mkdirSync(cache, { recursive: true });
+    build = mkdtempSync(join(cache, 'warden-agents-test-'));
+    const compiled = spawnSync(
+      process.execPath,
+      [
+        join(repo, 'node_modules', 'typescript', 'bin', 'tsc'),
+        '-p',
+        join(repo, 'tsconfig.json'),
+        '--outDir',
+        join(build, 'lib'),
+        '--declaration',
+        'false',
+        '--declarationMap',
+        'false',
+        '--sourceMap',
+        'false',
+        '--noCheck',
+        '--incremental',
+        'false',
+        '--pretty',
+        'false',
+      ],
+      { cwd: repo, encoding: 'utf8' }
+    );
+    if (compiled.error || compiled.status !== 0) {
+      throw new Error(
+        `Failed to compile the CLI for tests.\n${compiled.error?.stack ?? ''}${compiled.stdout}${compiled.stderr}`
+      );
+    }
+    // Same layout as the installed plugin: compiled code in lib/, assets beside it.
+    cpSync(join(repo, 'package.json'), join(build, 'package.json'));
+    cpSync(join(repo, 'messages'), join(build, 'messages'), { recursive: true });
+    cpSync(join(repo, 'skills'), join(build, 'skills'), { recursive: true });
+    mkdirSync(join(build, 'bin'));
+    cpSync(join(repo, 'bin', 'run.js'), join(build, 'bin', 'run.js'));
+
+    const oclif = await import('@oclif/core');
+    execute = oclif.execute;
+    const handle = (await import(
+      pathToFileURL(join(repo, 'node_modules', '@oclif', 'core', 'lib', 'errors', 'handle.js')).href
+    )) as { Exit: { exit(code?: number): void } };
+    Exit = handle.Exit;
+
+    const core = await import('@salesforce/core');
+    const coreTargets: object[] = [core.Org, core.Connection, core.Org.prototype, core.Connection.prototype];
+    let savedCore: Array<[object, PropertyDescriptorMap]> = [];
+    const unexpected = (): never => {
+      throw new Error('Agent setup must never access Salesforce');
+    };
+    patchCore = () => {
+      savedCore = coreTargets.map((target) => [target, Object.getOwnPropertyDescriptors(target)]);
+      Reflect.set(core.Org, 'create', unexpected);
+      Reflect.set(core.Connection, 'create', unexpected);
+      Reflect.set(core.Org.prototype, 'getConnection', unexpected);
+      Reflect.set(core.Connection.prototype, 'query', unexpected);
+      Reflect.set(core.Connection.prototype, 'request', unexpected);
+    };
+    restoreCore = () => {
+      for (const [target, saved] of savedCore) {
+        for (const key of Reflect.ownKeys(target)) {
+          if (!Reflect.has(saved, key)) Reflect.deleteProperty(target, key);
+        }
+        Object.defineProperties(target, saved);
+      }
+      savedCore = [];
+    };
+
+    // Load oclif's config and command modules once outside any measured test.
+    const runtimeConsole = globalThis.console;
+    const ownLog = Object.getOwnPropertyDescriptor(runtimeConsole, 'log');
+    const ownError = Object.getOwnPropertyDescriptor(runtimeConsole, 'error');
+    runtimeConsole.log = () => {};
+    runtimeConsole.error = () => {};
+    try {
+      await execute({
+        dir: pathToFileURL(join(build, 'bin', 'run.js')).href,
+        args: ['warden', 'agents', 'install', '--help'],
+      });
+    } finally {
+      if (ownLog) Object.defineProperty(runtimeConsole, 'log', ownLog);
+      else Reflect.deleteProperty(runtimeConsole, 'log');
+      if (ownError) Object.defineProperty(runtimeConsole, 'error', ownError);
+      else Reflect.deleteProperty(runtimeConsole, 'error');
+    }
+  });
+
+  after(() => rmSync(build, { recursive: true, force: true }));
 
   beforeEach(() => {
     // Windows runners hand out 8.3 temp paths, while the command reports the long form.
@@ -95,56 +192,82 @@ describe('warden agents install', () => {
       });
       writeFileSync(join(fixture, 'stub.cjs'), stub);
     }
-
-    preload = join(fixture, 'no-org.mjs');
-    writeFileSync(
-      preload,
-      `import { Org, Connection } from ${JSON.stringify(import.meta.resolve('@salesforce/core'))};
-       const unexpected = () => { throw new Error('Agent setup must never access Salesforce'); };
-       Org.create = Connection.create = unexpected;
-       Org.prototype.getConnection = Connection.prototype.query = Connection.prototype.request = unexpected;`
-    );
   });
 
   afterEach(() => rmSync(fixture, { recursive: true, force: true }));
 
-  function run(args: string[], { cwd = project, mode = '', hasNpx = true } = {}) {
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--loader',
-        import.meta.resolve('ts-node/esm'),
-        '--import',
-        pathToFileURL(preload).href,
-        join(repo, 'bin/dev.js'),
-        ...args,
-      ],
-      {
-        cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: {
-          ...process.env,
-          PATH: hasNpx ? launcher + delimiter + process.env.PATH : fixture,
-          WARDEN_TEST_CALLS: calls,
-          WARDEN_TEST_MODE: mode,
-          WARDEN_TEST_NODE: process.execPath,
-          WARDEN_TEST_STUB: join(fixture, 'stub.cjs'),
-          TS_NODE_PROJECT: join(repo, 'tsconfig.json'),
-          TS_NODE_TRANSPILE_ONLY: 'true',
-          SF_DISABLE_LOG_FILE: 'true',
-          FORCE_COLOR: '0',
-          NODE_V8_COVERAGE: undefined,
-        },
-      }
-    );
-    expect(child.error, child.error?.stack).to.equal(undefined);
-    return { status: child.status, stdout: child.stdout, output: child.stdout + child.stderr };
-  }
-
   const command = ['warden', 'agents', 'install'];
   const unattended = [...command, '--agent', 'codex', '--yes'];
+
+  async function run(args: string[], { cwd = project, mode = '', hasNpx = true } = {}) {
+    const oldEnv = new Map<string, string | undefined>();
+    const setEnv = (key: string, value: string) => {
+      if (!oldEnv.has(key)) oldEnv.set(key, process.env[key]);
+      process.env[key] = value;
+    };
+    const oldCwd = Object.getOwnPropertyDescriptor(process, 'cwd');
+    const oldArgv = process.argv;
+    const oldExitCode = process.exitCode;
+    const runtimeConsole = globalThis.console;
+    const ownLog = Object.getOwnPropertyDescriptor(runtimeConsole, 'log');
+    const ownError = Object.getOwnPropertyDescriptor(runtimeConsole, 'error');
+    const oldExit = Object.getOwnPropertyDescriptor(Exit, 'exit');
+    const oldPath = process.env.PATH ?? '';
+    let stdout = '';
+    let stderr = '';
+    let exitStatus: number | undefined;
+    let status: number | undefined;
+    let failure: unknown;
+
+    try {
+      setEnv('PATH', hasNpx ? launcher + delimiter + oldPath : fixture);
+      setEnv('WARDEN_TEST_CALLS', calls);
+      setEnv('WARDEN_TEST_MODE', mode);
+      setEnv('WARDEN_TEST_NODE', process.execPath);
+      setEnv('WARDEN_TEST_STUB', join(fixture, 'stub.cjs'));
+      setEnv('TS_NODE_PROJECT', join(repo, 'tsconfig.json'));
+      setEnv('TS_NODE_TRANSPILE_ONLY', 'true');
+      setEnv('SF_DISABLE_LOG_FILE', 'true');
+      setEnv('FORCE_COLOR', '0');
+      setEnv('NODE_ENV', 'production');
+      process.argv = [process.execPath, join(build, 'bin', 'run.js'), ...args];
+      Object.defineProperty(process, 'cwd', { value: () => cwd, configurable: true });
+      process.exitCode = undefined;
+      runtimeConsole.log = (...values: unknown[]) => {
+        stdout += `${stripVTControlCharacters(format(...(values as Parameters<typeof format>)))}\n`;
+      };
+      runtimeConsole.error = (...values: unknown[]) => {
+        stderr += `${stripVTControlCharacters(format(...(values as Parameters<typeof format>)))}\n`;
+      };
+      Exit.exit = (code = 0) => {
+        exitStatus = code;
+      };
+      patchCore();
+      try {
+        await execute({ dir: pathToFileURL(join(build, 'bin', 'run.js')).href, args });
+      } catch (error) {
+        failure = error;
+      }
+    } finally {
+      const code = process.exitCode;
+      status = exitStatus ?? (typeof code === 'number' ? code : 0);
+      restoreCore();
+      if (oldExit) Object.defineProperty(Exit, 'exit', oldExit);
+      if (ownLog) Object.defineProperty(runtimeConsole, 'log', ownLog);
+      else Reflect.deleteProperty(runtimeConsole, 'log');
+      if (ownError) Object.defineProperty(runtimeConsole, 'error', ownError);
+      else Reflect.deleteProperty(runtimeConsole, 'error');
+      if (oldCwd) Object.defineProperty(process, 'cwd', oldCwd);
+      process.argv = oldArgv;
+      process.exitCode = oldExitCode;
+      for (const [key, value] of oldEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(failure, failure instanceof Error ? failure.stack : undefined).to.equal(undefined);
+    return { status: status ?? 0, stdout, output: stdout + stderr };
+  }
 
   it('matches the last smoke-verified skills CLI version', () => {
     const verified = JSON.parse(
@@ -170,17 +293,17 @@ describe('warden agents install', () => {
     expect(parseInteractiveOutput('■  Installation cancelled')).to.deep.equal({ installed: false, cancelled: true });
   });
 
-  it('shows help without npx or org access', () => {
-    const result = run([...command, '--help'], { hasNpx: false });
+  it('shows help without npx or org access', async () => {
+    const result = await run([...command, '--help'], { hasNpx: false });
     expect(result.status, result.output).to.equal(0);
     expect(result.stdout).to.include('--directory').and.include('--agent').and.include('--yes');
     expect(existsSync(calls)).to.equal(false);
     expect(existsSync(agents)).to.equal(false);
   });
 
-  it('installs from the bundle into an explicit project with spaces and reruns cleanly', () => {
+  it('installs from the bundle into an explicit project with spaces and reruns cleanly', async () => {
     const args = [...unattended, '--directory', 'target project', '--json'];
-    const first = run(args, { cwd: fixture });
+    const first = await run(args, { cwd: fixture });
     expect(first.status, first.output).to.equal(0);
     expect(JSON.parse(first.stdout)).to.have.nested.property('result.instructionsPath', agents);
     expect(JSON.parse(readFileSync(calls, 'utf8'))).to.deep.equal({
@@ -189,7 +312,7 @@ describe('warden agents install', () => {
         '--yes',
         'skills@1.11.0',
         'add',
-        join(repo, 'skills'),
+        join(realpathSync(build), 'skills'),
         '--skill',
         'warden',
         '--project',
@@ -208,14 +331,14 @@ describe('warden agents install', () => {
     expect(readFileSync(skill, 'utf8')).to.include('name: warden');
     const contents = readFileSync(agents, 'utf8');
     expect(contents.split(opening)).to.have.length(2);
-    const second = run(args, { cwd: fixture });
+    const second = await run(args, { cwd: fixture });
     expect(second.status, second.output).to.equal(0);
     expect(readFileSync(agents, 'utf8')).to.equal(contents);
     expect(readFileSync(skill, 'utf8')).to.equal(readFileSync(join(repo, 'skills', 'warden', 'SKILL.md'), 'utf8'));
     expect(existsSync(join(fixture, 'AGENTS.md'))).to.equal(false);
   });
 
-  it('refreshes only the Warden block and preserves CRLF, mode, and edits made while skills runs', () => {
+  it('refreshes only the Warden block and preserves CRLF, mode, and edits made while skills runs', async () => {
     const before =
       '\uFEFF# Local guidance\r\n\r\n<!-- other:start -->\r\nUse the other tool.\r\n<!-- other:end -->\r\n\r\n';
     const after = '\r\n\r\n# Team instructions\r\n';
@@ -223,7 +346,7 @@ describe('warden agents install', () => {
     if (process.platform !== 'win32') chmodSync(agents, 0o640);
     const mode = statSync(agents).mode;
 
-    const result = run(unattended, { mode: 'edit' });
+    const result = await run(unattended, { mode: 'edit' });
     expect(result.status, result.output).to.equal(0);
     const contents = readFileSync(agents, 'utf8');
     expect(contents.startsWith(before + opening + '\r\n')).to.equal(true);
@@ -233,9 +356,9 @@ describe('warden agents install', () => {
     expect(statSync(agents).mode).to.equal(mode);
   });
 
-  it('appends to existing instructions and passes interactive selection through to skills', () => {
+  it('appends to existing instructions and passes interactive selection through to skills', async () => {
     writeFileSync(agents, '# Local guidance');
-    const result = run([...command, '--agent', 'claude-code']);
+    const result = await run([...command, '--agent', 'claude-code']);
     expect(result.status, result.output).to.equal(0);
     const invocation = JSON.parse(readFileSync(calls, 'utf8')) as { args: string[] };
     expect(invocation.args.slice(-2)).to.deep.equal(['--agent', 'claude-code']);
@@ -243,7 +366,7 @@ describe('warden agents install', () => {
     expect(existsSync(join(project, '.claude', 'skills', 'warden', 'SKILL.md'))).to.equal(true);
   });
 
-  it('rejects invalid flags, malformed markers and invalid UTF-8 before invoking npx', () => {
+  it('rejects invalid flags, malformed markers and invalid UTF-8 before invoking npx', async () => {
     for (const [args, contents, error] of [
       [[...command, '--agent=--global'], '# Guidance', 'one skills CLI agent ID'],
       [unattended, opening, 'malformed or duplicate'],
@@ -251,7 +374,8 @@ describe('warden agents install', () => {
       [unattended, Buffer.from([0xff]), 'not valid UTF-8'],
     ] as const) {
       writeFileSync(agents, contents);
-      const result = run([...args]);
+      // eslint-disable-next-line no-await-in-loop
+      const result = await run([...args]);
       expect(result.status, result.output).to.not.equal(0);
       expect(result.output).to.include(error);
       expect(existsSync(calls)).to.equal(false);
@@ -259,10 +383,11 @@ describe('warden agents install', () => {
     }
   });
 
-  it('explains invalid project paths before invoking npx', () => {
+  it('explains invalid project paths before invoking npx', async () => {
     writeFileSync(join(fixture, 'file.txt'), 'Not a project');
     for (const path of ['missing project', 'file.txt', join('file.txt', 'child')]) {
-      const result = run([...unattended, '--directory', path], { cwd: fixture });
+      // eslint-disable-next-line no-await-in-loop
+      const result = await run([...unattended, '--directory', path], { cwd: fixture });
       expect(result.status, result.output).to.not.equal(0);
       expect(result.output)
         .to.include('The project path must exist and be a directory')
@@ -274,7 +399,7 @@ describe('warden agents install', () => {
     expect(existsSync(join(fixture, 'AGENTS.md'))).to.equal(false);
   });
 
-  it('leaves instructions alone on missing npx, cancellation, failure or unconfirmed install, then retries', () => {
+  it('leaves instructions alone on missing npx, cancellation, failure or unconfirmed install, then retries', async () => {
     writeFileSync(agents, '# Keep this\n');
     const failureCases: Array<[readonly string[], { mode?: string; hasNpx?: boolean }, string]> = [
       [unattended, { hasNpx: false }, 'make npx available on PATH'],
@@ -290,7 +415,8 @@ describe('warden agents install', () => {
       failureCases.push([unattended, { mode: 'sigint' }, 'installation was cancelled']);
     }
     for (const [args, options, error] of failureCases) {
-      const result = run([...args], options);
+      // eslint-disable-next-line no-await-in-loop
+      const result = await run([...args], options);
       expect(result.status, result.output).to.not.equal(0);
       expect(result.output).to.include(error).and.include('AGENTS.md was left unchanged');
       expect(readFileSync(agents, 'utf8')).to.equal('# Keep this\n');
@@ -299,18 +425,18 @@ describe('warden agents install', () => {
         expect(invocation.args).to.not.include('--json');
       }
     }
-    const result = run(unattended);
+    const result = await run(unattended);
     expect(result.status, result.output).to.equal(0);
     expect(readFileSync(agents, 'utf8').split(opening)).to.have.length(2);
   });
 
-  it('reports a write failure after skill installation and finishes on retry', () => {
-    const first = run(unattended, { mode: 'block-write' });
+  it('reports a write failure after skill installation and finishes on retry', async () => {
+    const first = await run(unattended, { mode: 'block-write' });
     expect(first.status, first.output).to.not.equal(0);
     expect(first.output).to.include('The Warden skill is installed, but AGENTS.md setup failed.');
     expect(existsSync(join(project, '.agents', 'skills', 'warden', 'SKILL.md'))).to.equal(true);
     rmSync(agents, { recursive: true });
-    const retry = run(unattended);
+    const retry = await run(unattended);
     expect(retry.status, retry.output).to.equal(0);
     expect(readFileSync(agents, 'utf8').split(opening)).to.have.length(2);
   });

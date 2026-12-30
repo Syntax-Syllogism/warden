@@ -3,10 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Connection } from '@salesforce/core';
 import { expect } from 'chai';
-import { captureProvisioningWrites } from '../../src/userShared/orgWrites.js';
-import { applyProvisionWithAudit } from '../../src/userShared/provisionLedger.js';
+import { buildLedgerRows } from '../../src/userShared/orgWrites.js';
 import { applyProvisionRequest, planProvisionRequest } from '../../src/userShared/provisionRequest.js';
-import { installedWardenBaseTooling } from '../fixtures/wardenBaseTooling.js';
 
 const username = 'audit-contract@example.test';
 const userId = '005000000000001AAA';
@@ -25,9 +23,8 @@ const rowsByObject: Record<string, Array<Record<string, unknown>>> = {
   permissionsetgroup: [{ Id: permissionSetGroupId, DeveloperName: 'Support_Access', MasterLabel: 'Support Access' }],
 };
 
-const makeConnection = (includeGroupType = false): Connection =>
+const makeConnection = (): Connection =>
   ({
-    tooling: installedWardenBaseTooling,
     describe: async () => ({ fields: [{ name: 'Username', filterable: true, updateable: true }] }),
     query: async (soql: string) => {
       const match = /\bSELECT\s+([\s\S]+?)\s+FROM\s+(\w+)/i.exec(soql);
@@ -39,10 +36,7 @@ const makeConnection = (includeGroupType = false): Connection =>
       const records = groups.filter((group) => !typeFilter || group.Type.toLowerCase() === typeFilter.toLowerCase());
       const selectsType = match?.[1].split(',').some((field) => field.trim().toLowerCase() === 'type');
       return {
-        records:
-          includeGroupType || selectsType
-            ? records
-            : records.map(({ Id, DeveloperName, Name }) => ({ Id, DeveloperName, Name })),
+        records: selectsType ? records : records.map(({ Id, DeveloperName, Name }) => ({ Id, DeveloperName, Name })),
       };
     },
     sobject: () => ({
@@ -52,7 +46,7 @@ const makeConnection = (includeGroupType = false): Connection =>
   } as unknown as Connection);
 
 const planRequest = async (connection: Connection): ReturnType<typeof planProvisionRequest> => {
-  const dir = await mkdtemp(join(tmpdir(), 'warden-capture-contract-'));
+  const dir = await mkdtemp(join(tmpdir(), 'warden-grants-contract-'));
   const usersDef = join(dir, 'users.json');
   const personasDef = join(dir, 'personas.json');
   try {
@@ -89,45 +83,50 @@ const planRequest = async (connection: Connection): ReturnType<typeof planProvis
   }
 };
 
-describe('provisioning capture contract with warden-core', () => {
-  for (const includeGroupType of [true, false]) {
-    it(`captures all grant types from real core planning and apply ${
-      includeGroupType ? 'when Group rows include Type' : 'with Salesforce Group field projection'
-    }`, async () => {
-      const capture = captureProvisioningWrites(makeConnection(includeGroupType));
-      const plan = await planRequest(capture.connection);
-      await applyProvisionRequest(capture.connection, plan.core, (key) => key);
-
-      expect(capture.state.grants).to.have.deep.members([
-        { userId, type: 'Permission Set', targetId: permissionSetId },
-        { userId, type: 'Permission Set Group', targetId: permissionSetGroupId },
-        { userId, type: 'Public Group', targetId: publicGroupId },
-        { userId, type: 'Queue', targetId: queueId },
-      ]);
-    });
-  }
-
-  it('warns once when a combined Group query omits Type', async () => {
+describe('applied grant contract with warden-core', () => {
+  it('returns typed, labeled grants and builds persona-attributed ledger rows', async () => {
     const connection = makeConnection();
     const plan = await planRequest(connection);
-    const capture = captureProvisioningWrites(connection);
-    await capture.connection.query("SELECT Id, DeveloperName, Name FROM Group WHERE Type IN ('Queue','Regular')");
+    const result = await applyProvisionRequest(connection, plan.core, (key) => key);
+    const { grants } = result.users[0];
 
-    const warnings: string[] = [];
-    await applyProvisionWithAudit(connection, plan.core, {
-      capture,
-      warn: (message) => warnings.push(message),
-      getMessage: (key) => key,
-    });
-
-    expect(
-      capture.state.grants.filter(({ targetId }) => targetId === queueId || targetId === publicGroupId)
-    ).to.have.deep.members([
-      { userId, type: 'Public Group', targetId: publicGroupId },
-      { userId, type: 'Public Group', targetId: queueId },
+    expect(result.users[0].id).to.equal(userId);
+    expect(grants).to.have.deep.members([
+      {
+        type: 'Permission Set',
+        targetId: permissionSetId,
+        label: 'Support Permissions',
+        refs: ['Support_Permissions'],
+      },
+      {
+        type: 'Permission Set Group',
+        targetId: permissionSetGroupId,
+        label: 'Support Access',
+        refs: ['Support_Access'],
+      },
+      { type: 'Public Group', targetId: publicGroupId, label: 'Support Users', refs: ['Support_Users'] },
+      { type: 'Queue', targetId: queueId, label: 'Support Queue', refs: ['Support_Queue'] },
     ]);
-    expect(warnings).to.deep.equal([
-      'Warden could not determine the group type for 2 GroupMember grant(s); recorded as Public Group. Queue grants may be mislabelled.',
+
+    const rows = buildLedgerRows({
+      grants: (grants ?? []).map((grant) => ({ userId, ...grant })),
+      result,
+      personasDoc: plan.personasDoc,
+      personaIdsByName: new Map([['support', 'a-support']]),
+    });
+    expect(
+      rows.map((row) => [
+        row.wdn_User__c,
+        row.wdn_Persona__c,
+        row.wdn_Type__c,
+        row.wdn_Target_Id__c,
+        row.wdn_Target_Label__c,
+      ])
+    ).to.have.deep.members([
+      [userId, 'a-support', 'Permission Set', permissionSetId, 'Support Permissions'],
+      [userId, 'a-support', 'Permission Set Group', permissionSetGroupId, 'Support Access'],
+      [userId, 'a-support', 'Public Group', publicGroupId, 'Support Users'],
+      [userId, 'a-support', 'Queue', queueId, 'Support Queue'],
     ]);
   });
 });

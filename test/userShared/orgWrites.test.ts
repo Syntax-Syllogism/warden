@@ -1,27 +1,21 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { provision, type ProvisionPlan } from '@syntax-syllogism/warden-core';
 import { ITEM_CATEGORY } from '../../src/userShared/orgPicklists.js';
-import { applyProvisionWithAudit } from '../../src/userShared/provisionLedger.js';
-import { installedWardenBaseTooling } from '../fixtures/wardenBaseTooling.js';
 import {
   bestEffortOrgWrite,
   buildLedgerRows,
   buildProvenance,
   buildReconciliationItems,
-  captureProvisioningWrites,
   describeObjectFields,
   detectConnectedPackage,
   readLedgerProvenance,
   saveRun,
-  serializeCaptureState,
   updateBatch,
   updateRun,
   WARDEN_ITEM_OBJECT,
   WARDEN_LEDGER_OBJECT,
   WARDEN_RUN_OBJECT,
-  type CapturedGrant,
   writeBatch,
 } from '../../src/userShared/orgWrites.js';
 import { createWriteAccessPreflight } from '../../src/userShared/sharingPreflight.js';
@@ -140,23 +134,22 @@ describe('connected org writes', () => {
       done: false,
       nextRecordsUrl: '/cursor-1',
     });
-    const queryMore = sinon.stub().withArgs('/cursor-1').resolves({
-      records: [
-        {
-          Id: 'a-ledger-2',
-          wdn_User__c: '005-199',
-          wdn_Target_Id__c: '0PS-2',
-          wdn_Persona__r: { wdn_Api_Name__c: 'support' },
-        },
-      ],
-      done: true,
-    });
+    const queryMore = sinon
+      .stub()
+      .withArgs('/cursor-1')
+      .resolves({
+        records: [
+          {
+            Id: 'a-ledger-2',
+            wdn_User__c: '005-199',
+            wdn_Target_Id__c: '0PS-2',
+            wdn_Persona__r: { wdn_Api_Name__c: 'support' },
+          },
+        ],
+        done: true,
+      });
 
-    const provenance = await readLedgerProvenance(
-      { query, queryMore } as never,
-      userIds,
-      new Set(['wdn_Persona__c'])
-    );
+    const provenance = await readLedgerProvenance({ query, queryMore } as never, userIds, new Set(['wdn_Persona__c']));
 
     expect(query.callCount).to.equal(1);
     expect(queryMore.calledOnceWithExactly('/cursor-1')).to.equal(true);
@@ -255,133 +248,26 @@ describe('connected org writes', () => {
     expect(provenance.definitionPath).to.match(/personas\.json$/);
   });
 
-  it('preserves queue type and duplicate-persona matching from developer-name-only group rows', async () => {
-    const groupMemberCreate = sinon.stub().resolves([
-      { success: true, id: '0GM-public' },
-      { success: true, id: '0GM-queue' },
-    ]);
-    const connection = {
-      query: sinon
-        .stub()
-        .callsFake(async (soql: string) =>
-          soql.includes("Type = 'Queue'")
-            ? { records: [{ Id: '00G-queue', DeveloperName: 'Case_Queue' }] }
-            : { records: [{ Id: '00G-public', DeveloperName: 'Internal_Users' }] }
-        ),
-      sobject: sinon.stub().returns({ create: groupMemberCreate }),
-    };
-    const captured = captureProvisioningWrites(connection as never);
-    await captured.connection.query(
-      "SELECT Id, DeveloperName FROM Group WHERE DeveloperName IN ('Internal_Users') AND Type = 'Regular'"
-    );
-    await captured.connection.query(
-      "SELECT Id, DeveloperName FROM Group WHERE DeveloperName IN ('Case_Queue') AND Type = 'Queue'"
-    );
-    const groupMember = captured.connection.sobject('GroupMember') as unknown as {
-      create(records: Array<Record<string, string>>): Promise<unknown>;
-    };
-    await groupMember.create([
-      { UserOrGroupId: '005-user', GroupId: '00G-public' },
-      { UserOrGroupId: '005-user', GroupId: '00G-queue' },
-    ]);
-
-    expect(captured.state.grants).to.deep.equal([
-      { userId: '005-user', type: 'Public Group', targetId: '00G-public' },
-      { userId: '005-user', type: 'Queue', targetId: '00G-queue' },
-    ]);
-    const rows = buildLedgerRows({
-      grants: [captured.state.grants[1]],
-      result: {
-        summary: { total: 1, created: 1, updated: 0, failed: 0, warnings: 0 },
-        users: [
-          {
-            id: '005-user',
-            key: 'FederationIdentifier:ONE',
-            personas: ['first', 'second'],
-            matchedBy: null,
-            matchValue: null,
-            matched: false,
-            status: 'created',
-            actions: ['assignedQueue'],
-            errors: [],
-          },
-        ],
-      },
-      personasDoc: { personas: { first: { queues: ['Case_Queue'] }, second: { queues: ['Case_Queue'] } } },
-      referenceIdsByType: captured.state.referenceIdsByType,
-      labelsByTypeAndId: captured.state.labelsByTypeAndId,
-    });
-    expect(rows).to.have.length(2);
-    expect(rows[0].wdn_Type__c).to.equal('Queue');
-  });
-
-  it('serializes query capture for a later apply without carrying grants across the boundary', async () => {
-    const connection = {
-      query: sinon.stub().resolves({ records: [{ Id: '0PS-support', Name: 'Support' }] }),
-      sobject: sinon.stub().returns({ create: sinon.stub().resolves([{ success: true }]) }),
-    };
-    const planned = captureProvisioningWrites(connection as never);
-    await planned.connection.query("SELECT Id, Name FROM PermissionSet WHERE Name = 'Support'");
-
-    const capture = JSON.parse(JSON.stringify(serializeCaptureState(planned.state))) as ReturnType<
-      typeof serializeCaptureState
-    >;
-    const applied = captureProvisioningWrites(connection as never, capture);
-
-    expect(serializeCaptureState(applied.state)).to.deep.equal(serializeCaptureState(planned.state));
-    expect(applied.state.grants).to.deep.equal([]);
-  });
-
-  it('preserves unknown group IDs across capture hand-off and warns once for the ledger write', async () => {
-    const ledgerCreate = sinon.stub().resolves([{ success: true }, { success: true }]);
-    const connection = {
-      tooling: installedWardenBaseTooling,
-      describe: sinon.stub().resolves({ fields: [] }),
-      query: sinon.stub(),
-      sobject: sinon.stub().returns({
-        create: sinon.stub().resolves([{ success: true }, { success: true }, { success: false }]),
-      }),
-    };
-    connection.sobject.withArgs(WARDEN_LEDGER_OBJECT).returns({ create: ledgerCreate });
-    const planned = captureProvisioningWrites(connection as never);
-    planned.state.unknownGroupTypeIds.add('00G-first');
-    const capture = captureProvisioningWrites(connection as never, serializeCaptureState(planned.state));
-    expect([...capture.state.unknownGroupTypeIds]).to.deep.equal(['00G-first']);
-
-    sinon.stub(provision, 'apply').callsFake(async (conn) => {
-      await conn.sobject('GroupMember').create([
-        { UserOrGroupId: '005-user', GroupId: '00G-first' },
-        { UserOrGroupId: '005-user', GroupId: '00G-second' },
-        { UserOrGroupId: '005-user', GroupId: '00G-failed' },
-      ]);
-      return { summary: { total: 0, created: 0, updated: 0, failed: 0, warnings: 0 }, users: [] };
-    });
-
-    const warnings: string[] = [];
-    await applyProvisionWithAudit(
-      connection as never,
-      { plans: [], validationResults: [], warnings: [] } as unknown as ProvisionPlan,
-      { capture, warn: (message) => warnings.push(message), getMessage: (key) => key }
-    );
-
-    expect([...capture.state.unknownGroupTypeIds]).to.deep.equal(['00G-first', '00G-second']);
-    expect(ledgerCreate.calledOnce).to.equal(true);
-    expect(warnings).to.deep.equal([
-      'Warden could not determine the group type for 2 GroupMember grant(s); recorded as Public Group. Queue grants may be mislabelled.',
-    ]);
-  });
-
   it('emits one ledger row per contributing persona for a duplicated grant', () => {
-    const grants: CapturedGrant[] = [{ userId: '005-user', type: 'Permission Set', targetId: '0PS-target' }];
     const rows = buildLedgerRows({
-      grants,
+      grants: [
+        {
+          userId: '005-user',
+          type: 'Permission Set',
+          targetId: '0PS-target',
+          label: 'Shared',
+          refs: ['Shared', 'ns__Shared'],
+        },
+        { userId: '005-user', type: 'Permission Set', targetId: '0PS-unmatched', refs: ['Other'] },
+        { userId: '005-user', type: 'Permission Set', targetId: '0PS-raw' },
+      ],
       result: {
         summary: { total: 1, created: 1, updated: 0, failed: 0, warnings: 0 },
         users: [
           {
             id: '005-user',
             key: 'FederationIdentifier:ONE',
-            personas: ['first', 'second'],
+            personas: ['first', 'second', 'raw'],
             matchedBy: null,
             matchValue: null,
             matched: false,
@@ -394,20 +280,20 @@ describe('connected org writes', () => {
       personasDoc: {
         personas: {
           first: { permissionSets: ['Shared'] },
-          second: { permissionSets: ['Shared'] },
+          second: { permissionSets: ['ns__Shared'] },
+          raw: { permissionSets: ['0PS-raw'] },
         },
       },
-      referenceIdsByType: new Map([['Permission Set', new Map([['Shared', '0PS-target']])]]),
-      labelsByTypeAndId: new Map([['Permission Set', new Map([['0PS-target', 'Shared']])]]),
       personaIdsByName: new Map([
         ['first', 'a-persona-first'],
         ['second', 'a-persona-second'],
+        ['raw', 'a-persona-raw'],
       ]),
       runId: 'a-run',
       grantedOn: '2026-09-26T00:00:00.000Z',
     });
 
-    expect(rows).to.have.length(2);
+    expect(rows).to.have.length(4);
     expect(rows[0]).to.deep.include({
       wdn_User__c: '005-user',
       wdn_Type__c: 'Permission Set',
@@ -417,11 +303,14 @@ describe('connected org writes', () => {
       wdn_Granted_By_Run__c: 'a-run',
     });
     expect(rows[1].wdn_Persona__c).to.equal('a-persona-second');
+    expect(rows[2].wdn_Target_Label__c).to.equal('0PS-unmatched');
+    expect(rows[2]).not.to.have.property('wdn_Persona__c');
+    expect(rows[3].wdn_Persona__c).to.equal('a-persona-raw');
   });
 
   it('preserves provisioned persona provenance for a later revoke lookup', async () => {
     const rows = buildLedgerRows({
-      grants: [{ userId: '005-user', type: 'Permission Set', targetId: '0PS-target' }],
+      grants: [{ userId: '005-user', type: 'Permission Set', targetId: '0PS-target', refs: ['Support'] }],
       result: {
         summary: { total: 1, created: 1, updated: 0, failed: 0, warnings: 0 },
         users: [
@@ -439,7 +328,6 @@ describe('connected org writes', () => {
         ],
       },
       personasDoc: { personas: { support: { permissionSets: ['Support'] } } },
-      referenceIdsByType: new Map([['Permission Set', new Map([['Support', '0PS-target']])]]),
       personaIdsByName: new Map([['support', 'a-persona-support']]),
     });
     const query = sinon.stub().resolves({
@@ -714,14 +602,12 @@ describe('connected org writes', () => {
       const connection = {
         ...preflightConn,
         sobject: sinon.stub().returns({
-          create: sinon
-            .stub()
-            .resolves([
-              {
-                success: false,
-                errors: [{ statusCode: 'DUPLICATE_VALUE', message: 'duplicate key on wdn_Api_Name__c' }],
-              },
-            ]),
+          create: sinon.stub().resolves([
+            {
+              success: false,
+              errors: [{ statusCode: 'DUPLICATE_VALUE', message: 'duplicate key on wdn_Api_Name__c' }],
+            },
+          ]),
         }),
       };
       const warnings: string[] = [];

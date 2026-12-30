@@ -842,7 +842,7 @@ describe('warden user provision command', () => {
     ]);
   });
 
-  it('flushes captured grants and marks the Run before propagating an apply error', async () => {
+  it('skips the ledger and marks the Run before propagating an apply error', async () => {
     const conn = createFakeConnection();
     conn.describe.withArgs(WARDEN_LEDGER_OBJECT).resolves({ name: WARDEN_LEDGER_OBJECT });
     conn.describe.withArgs(WARDEN_RUN_OBJECT).resolves({ name: WARDEN_RUN_OBJECT });
@@ -863,13 +863,7 @@ describe('warden user provision command', () => {
     preview.summary.total = 2;
     sinon.stub(provision, 'plan').resolves({ preview, warnings: [] } as unknown as ProvisionPlan);
     const originalError = new Error('later assignment state query failed');
-    sinon.stub(provision, 'apply').callsFake(async (connection) => {
-      await connection.sobject('PermissionSetAssignment').create([
-        { AssigneeId: '005target', PermissionSetId: '0PSfirst' },
-        { AssigneeId: '005target', PermissionSetId: '0PSsecond' },
-      ]);
-      throw originalError;
-    });
+    sinon.stub(provision, 'apply').rejects(originalError);
     sinon.stub(UserProvision.prototype as unknown as Record<string, unknown>, 'parse').resolves({
       flags: {
         'target-org': { getConnection: () => conn },
@@ -886,22 +880,16 @@ describe('warden user provision command', () => {
       expect.fail('Expected provisioning to throw');
     } catch (error) {
       expect(error).to.have.property('cause', originalError);
-      expect(ledgerCreate.calledOnce).to.equal(true);
+      expect(ledgerCreate.notCalled).to.equal(true);
       expect(runUpdate.calledOnce).to.equal(true);
     }
 
-    const [rows] = ledgerCreate.firstCall.args as [Array<Record<string, unknown>>];
-    expect(rows.map((row) => row.wdn_Target_Id__c)).to.deep.equal(['0PSfirst', '0PSsecond']);
-    for (const row of rows) {
-      expect(row).to.include({ wdn_User__c: '005target', wdn_Granted_By_Run__c: runId });
-      expect(row).not.to.have.property('wdn_Persona__c');
-    }
     expect(itemCreate.notCalled).to.equal(true);
     expect(runUpdate.firstCall.args[0]).to.deep.equal([
       {
         Id: runId,
         wdn_Planned_Count__c: 2,
-        wdn_Applied_Count__c: 1,
+        wdn_Applied_Count__c: 0,
         wdn_Error_Count__c: 1,
       },
     ]);

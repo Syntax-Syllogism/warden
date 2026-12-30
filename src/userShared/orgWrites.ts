@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { Connection } from '@salesforce/core';
-import type { ProvisionResult } from '@syntax-syllogism/warden-core';
+import type { AppliedGrant, ProvisionResult } from '@syntax-syllogism/warden-core';
 import { reconciliationCategory } from './coreActions.js';
 import { WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgObjects.js';
 import { GRANT_TYPE, GRANT_TYPES, ITEM_CATEGORY, ITEM_STATUS } from './orgPicklists.js';
@@ -25,7 +25,7 @@ import {
   saveCollectionBatches,
   soqlLiteral,
 } from './sobjectBatch.js';
-import type { JsonRecord, QueryResult, SaveBatchFailure, SaveResult } from './sobjectBatch.js';
+import type { JsonRecord, SaveBatchFailure, SaveResult } from './sobjectBatch.js';
 
 export { bestEffortOrgWrite } from './sobjectBatch.js';
 export { WARDEN_ITEM_OBJECT, WARDEN_LEDGER_OBJECT, WARDEN_RUN_OBJECT } from './orgObjects.js';
@@ -46,13 +46,7 @@ export type LedgerProvenance = {
 };
 
 export type GrantType = (typeof GRANT_TYPES)[number];
-type GroupGrantType = typeof GRANT_TYPE.PublicGroup | typeof GRANT_TYPE.Queue;
-
-export type CapturedGrant = {
-  userId: string;
-  type: GrantType;
-  targetId: string;
-};
+export type UserGrant = AppliedGrant & { userId: string };
 
 export type Provenance = {
   sourceSystem: string;
@@ -82,21 +76,6 @@ export type ReconciliationItem = {
   wdn_Status__c: (typeof ITEM_STATUS)[keyof typeof ITEM_STATUS];
   wdn_Detail__c: string;
   wdn_Error__c: string;
-};
-
-export type CaptureState = {
-  grants: CapturedGrant[];
-  labelsByTypeAndId: Map<string, Map<string, string>>;
-  referenceIdsByType: Map<string, Map<string, string>>;
-  groupTypesById: Map<string, GroupGrantType>;
-  unknownGroupTypeIds: Set<string>;
-};
-
-export type SerializedCaptureState = {
-  labelsByTypeAndId: Array<[string, Array<[string, string]>]>;
-  referenceIdsByType: Array<[string, Array<[string, string]>]>;
-  groupTypesById: Array<[string, GroupGrantType]>;
-  unknownGroupTypeIds?: string[];
 };
 
 const packageVersion = (): string | undefined => {
@@ -174,141 +153,6 @@ export const detectConnectedPackage = async (connection: Connection): Promise<Co
   return { ledgerAvailable, runAvailable };
 };
 
-const mapFor = (maps: Map<string, Map<string, string>>, key: string): Map<string, string> => {
-  let map = maps.get(key);
-  if (!map) {
-    map = new Map<string, string>();
-    maps.set(key, map);
-  }
-  return map;
-};
-
-const rememberReference = (state: CaptureState, type: GrantType, record: JsonRecord): void => {
-  const id = typeof record.Id === 'string' ? record.Id : undefined;
-  if (!id) return;
-  const label = typeof record.Name === 'string' ? record.Name : undefined;
-  const developerName = typeof record.DeveloperName === 'string' ? record.DeveloperName : undefined;
-  const references = mapFor(state.referenceIdsByType, type);
-  if (label) references.set(label, id);
-  if (developerName) references.set(developerName, id);
-  if (label) mapFor(state.labelsByTypeAndId, type).set(id, label);
-  if (type === GRANT_TYPE.PublicGroup || type === GRANT_TYPE.Queue) state.groupTypesById.set(id, type);
-};
-
-const rememberQueryRecords = (state: CaptureState, soql: string, result: QueryResult): void => {
-  const objectMatch = /\bFROM\s+([A-Za-z_][A-Za-z0-9_]*)/i.exec(soql);
-  const objectName = objectMatch?.[1];
-  if (!objectName) return;
-  const type =
-    objectName === 'PermissionSet'
-      ? GRANT_TYPE.PermissionSet
-      : objectName === 'PermissionSetGroup'
-      ? GRANT_TYPE.PermissionSetGroup
-      : undefined;
-  const groupTypeFromQuery = /\bType\s*=\s*'Queue'/i.test(soql)
-    ? GRANT_TYPE.Queue
-    : /\bType\s*=\s*'Regular'/i.test(soql)
-    ? GRANT_TYPE.PublicGroup
-    : undefined;
-  for (const record of result.records ?? []) {
-    if (objectName === 'Group') {
-      const groupType =
-        record.Type === 'Queue'
-          ? GRANT_TYPE.Queue
-          : record.Type === 'Regular'
-          ? GRANT_TYPE.PublicGroup
-          : groupTypeFromQuery;
-      if (groupType) rememberReference(state, groupType, record);
-    } else if (type) {
-      rememberReference(state, type, record);
-    }
-  }
-};
-
-const captureSuccessfulAssignments = (
-  state: CaptureState,
-  objectName: string,
-  records: unknown[],
-  results: SaveResult[]
-): void => {
-  if (objectName !== 'PermissionSetAssignment' && objectName !== 'GroupMember') return;
-  records.forEach((value, index) => {
-    const record = value as JsonRecord;
-    if (results[index]?.success !== true) return;
-    const userId = objectName === 'PermissionSetAssignment' ? record.AssigneeId : record.UserOrGroupId;
-    const targetId =
-      objectName === 'PermissionSetAssignment' ? record.PermissionSetId ?? record.PermissionSetGroupId : record.GroupId;
-    if (typeof userId !== 'string' || typeof targetId !== 'string') return;
-    let type: GrantType;
-    if (objectName === 'GroupMember') {
-      const groupType = state.groupTypesById.get(targetId);
-      if (!groupType) state.unknownGroupTypeIds.add(targetId);
-      type = groupType ?? GRANT_TYPE.PublicGroup;
-    } else {
-      type = typeof record.PermissionSetGroupId === 'string' ? GRANT_TYPE.PermissionSetGroup : GRANT_TYPE.PermissionSet;
-    }
-    state.grants.push({ userId, type, targetId });
-  });
-};
-
-const wrapSObject = (sobject: object, objectName: string, state: CaptureState): object => {
-  const originalCreate = Reflect.get(sobject, 'create') as unknown as (
-    ...args: unknown[]
-  ) => Promise<SaveResult | SaveResult[]>;
-  return new Proxy(sobject, {
-    get(target, property, receiver): unknown {
-      if (property !== 'create') return Reflect.get(target, property, receiver) as unknown;
-      return async (...args: unknown[]): Promise<SaveResult | SaveResult[]> => {
-        const records = asArray(args[0]);
-        const result = await originalCreate.apply(sobject, args);
-        captureSuccessfulAssignments(state, objectName, records, asArray(result));
-        return result;
-      };
-    },
-  });
-};
-
-export const serializeCaptureState = (state: CaptureState): SerializedCaptureState => ({
-  labelsByTypeAndId: [...state.labelsByTypeAndId].map(([type, labels]) => [type, [...labels]]),
-  referenceIdsByType: [...state.referenceIdsByType].map(([type, references]) => [type, [...references]]),
-  groupTypesById: [...state.groupTypesById],
-  unknownGroupTypeIds: [...state.unknownGroupTypeIds],
-});
-
-const captureStateFrom = (seed?: SerializedCaptureState): CaptureState => ({
-  grants: [],
-  labelsByTypeAndId: new Map(seed?.labelsByTypeAndId.map(([type, labels]) => [type, new Map(labels)])),
-  referenceIdsByType: new Map(seed?.referenceIdsByType.map(([type, references]) => [type, new Map(references)])),
-  groupTypesById: new Map(seed?.groupTypesById),
-  unknownGroupTypeIds: new Set(seed?.unknownGroupTypeIds),
-});
-
-/** Observe core's batched assignment DML while leaving its connection contract unchanged. */
-export const captureProvisioningWrites = (
-  connection: Connection,
-  seed?: SerializedCaptureState
-): { connection: Connection; state: CaptureState } => {
-  const state = captureStateFrom(seed);
-  const originalSobject = connection.sobject.bind(connection);
-  const originalQuery = connection.query.bind(connection);
-  const wrapped = new Proxy(connection, {
-    get(target, property, receiver): unknown {
-      if (property === 'sobject') {
-        return (objectName: string): object => wrapSObject(originalSobject(objectName), objectName, state);
-      }
-      if (property === 'query') {
-        return async (...args: unknown[]): Promise<unknown> => {
-          const result = (await originalQuery(...(args as Parameters<typeof originalQuery>))) as QueryResult;
-          if (typeof args[0] === 'string') rememberQueryRecords(state, args[0], result);
-          return result;
-        };
-      }
-      return Reflect.get(target, property, receiver) as unknown;
-    },
-  });
-  return { connection: wrapped, state };
-};
-
 const refsForType = (persona: PersonaDocument['personas'][string], type: GrantType): string[] => {
   const key =
     type === GRANT_TYPE.PermissionSet
@@ -325,22 +169,19 @@ const refsForType = (persona: PersonaDocument['personas'][string], type: GrantTy
 const matchingPersonas = (
   userPersonas: string[],
   personas: PersonaDocument['personas'] | undefined,
-  grant: CapturedGrant,
-  referenceIdsByType: Map<string, Map<string, string>>
+  grant: UserGrant
 ): string[] => {
-  const referenceIds = referenceIdsByType.get(grant.type);
+  const grantRefs = grant.refs ?? [grant.targetId];
   return userPersonas.filter((personaName) => {
     const refs = refsForType(personas?.[personaName] ?? {}, grant.type);
-    return refs.some((ref) => (referenceIds?.get(ref) ?? ref) === grant.targetId);
+    return refs.some((ref) => grantRefs.includes(ref));
   });
 };
 
 export const buildLedgerRows = (options: {
-  grants: CapturedGrant[];
+  grants: UserGrant[];
   result?: ProvisionResult;
   personasDoc?: PersonaDocument;
-  labelsByTypeAndId?: Map<string, Map<string, string>>;
-  referenceIdsByType?: Map<string, Map<string, string>>;
   personaIdsByName?: Map<string, string>;
   runId?: string;
   grantedOn?: string;
@@ -349,15 +190,9 @@ export const buildLedgerRows = (options: {
   const rows: LedgerRow[] = [];
   for (const grant of options.grants) {
     const user = usersById.get(grant.userId);
-    const personas = matchingPersonas(
-      user?.personas ?? [],
-      options.personasDoc?.personas,
-      grant,
-      options.referenceIdsByType ?? new Map<string, Map<string, string>>()
-    );
-    // Preserve a ledger row for an observed grant even when it cannot be tied to a persona.
+    const personas = matchingPersonas(user?.personas ?? [], options.personasDoc?.personas, grant);
     const contributingPersonas = personas.length > 0 ? personas : [undefined];
-    const label = options.labelsByTypeAndId?.get(grant.type)?.get(grant.targetId) ?? grant.targetId;
+    const label = grant.label ?? grant.targetId;
     for (const persona of contributingPersonas) {
       rows.push({
         wdn_User__c: grant.userId,

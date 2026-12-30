@@ -91,16 +91,12 @@ The optional warden-base writes and the reads they share are split across these 
   read-only, and the Tooling API is used only for
   `EntityDefinition.InternalSharingModel`.
 
-Grant types come from observation, not from core's API. `captureProvisioningWrites`
-wraps the connection in a Proxy and records successful assignment inserts.
-`rememberQueryRecords` in `orgWrites.ts` infers each group's type by matching
-`FROM <Object>` and `Type = 'Queue'|'Regular'` in core's SOQL. A query change in
-core can therefore mislabel grants. `test/userShared/provisionCaptureContract.test.ts`
-runs core's real provision plan and apply against a stub connection. It asserts
-only the captured grant types, including Queue, and includes a case where the
-Group query omits `Type`. A `GroupMember` whose group type was not captured is
-recorded as Public Group, and the ledger write warns once. Replacing this
-inference with a core API that returns applied grants is a planned follow-up.
+Warden builds the provision ledger from the applied grants returned in
+`ProvisionResult.users[].grants`. Each grant supplies its type and target Id,
+and can supply a display label and persona-definition references. Those references
+identify the personas that contributed the grant. An sfd plan carries the persona
+document needed for that attribution. A throw before apply returns a result
+skips the ledger write.
 
 ## CLI compatibility adapters
 
@@ -153,10 +149,13 @@ confirmation ordering, bypasses, timeout cleanup, and partial strip snapshots.
 
 The org-side objects come from the [warden-base](https://github.com/Syntax-Syllogism/warden-base)
 Salesforce package. Each release publishes `@syntax-syllogism/warden-base-contract`
-to npm at the corresponding version. Warden declares a caret dependency and
-its lockfile selects the exact contract used in CI. Dependabot resolves updates
-through public npm. `@syntax-syllogism/docs-theme` is also on public npm, so
-installs need no registry token or scope mapping.
+to npm at the corresponding version. Warden declares a caret dev dependency,
+used only by the contract test, and its lockfile selects the exact contract used
+in CI. Dependabot resolves updates through public npm. Contract bumps are
+excluded from the grouped development updates, so each is reviewed individually
+and uses the `chore(dev-deps)` prefix without triggering a release.
+`@syntax-syllogism/docs-theme` is also on public npm, so installs need no
+registry token or scope mapping.
 
 `test/userShared/orgContract.test.ts` checks the `wdn_` names against the
 packaged contract without an org.

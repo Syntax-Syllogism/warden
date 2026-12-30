@@ -54,6 +54,15 @@ describe('warden-base contract', () => {
       .be.true;
   });
 
+  it('declares the contract package as a dev dependency only', () => {
+    const manifest = JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(manifest.dependencies).not.to.have.property('@syntax-syllogism/warden-base-contract');
+    expect(manifest.devDependencies).to.have.property('@syntax-syllogism/warden-base-contract');
+  });
+
   it('recognizes every package API name in CLI source', () => {
     expect(
       missingSourceTokens(sourceTokens, contract.objects),

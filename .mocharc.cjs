@@ -1,9 +1,11 @@
-const { existsSync, readFileSync } = require('node:fs');
+const { readQuarantine } = require('./scripts/quarantine.cjs');
 
 // Skip tests that the nightly maintenance bots quarantined as flaky.
 const QUARANTINE = '.ss-bot/quarantine.json';
-const quarantined = existsSync(QUARANTINE) ? JSON.parse(readFileSync(QUARANTINE, 'utf8')).tests : [];
-const names = quarantined.map(({ name }) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const { names, count, grep } = readQuarantine(QUARANTINE, 'mocha');
+if (count > 0) {
+  console.warn(`Quarantined mocha tests skipped (${count}): ${names.join(', ')} (see ${QUARANTINE})`);
+}
 
 // Mocha starts the ts-node loader in a child process. Load the test types there.
 process.env.TS_NODE_PROJECT ??= 'test/tsconfig.json';
@@ -15,5 +17,5 @@ module.exports = {
   reporter: 'spec',
   timeout: 600000,
   'node-option': ['loader=ts-node/esm'],
-  ...(names.length > 0 && { grep: `^(?!(?:${names.join('|')})$)` }),
+  ...(grep && { grep }),
 };

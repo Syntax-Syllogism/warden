@@ -7,12 +7,7 @@ import { RUN_MODE } from '../../userShared/orgPicklists.js';
 import { confirmWithTimeout } from '../../userShared/prompting.js';
 import { planProvisionRequest } from '../../userShared/provisionRequest.js';
 import { outputFlags } from '../../userShared/outputFlags.js';
-import {
-  buildProvenance,
-  captureProvisioningWrites,
-  detectConnectedPackage,
-  saveRun,
-} from '../../userShared/orgWrites.js';
+import { buildProvenance, detectConnectedPackage, saveRun } from '../../userShared/orgWrites.js';
 import {
   apiVersionFlag,
   assertInteractiveAllowed,
@@ -181,16 +176,15 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
     const logDetail = flags['log-detail'] === 'full' ? 'full' : 'summary';
     const conn = targetOrg.getConnection(flags['api-version'] ?? undefined);
     // Connected writes are intentionally composed around the core use case. Core remains
-    // responsible for provisioning policy and DML; this adapter only observes successful
-    // assignment inserts and persists optional audit records.
+    // responsible for provisioning policy and DML. This adapter persists optional audit
+    // records using the applied grants returned by core.
     const connectedPackage = flags['dry-run'] ? undefined : await detectConnectedPackage(conn);
-    const capturedWrites = connectedPackage?.ledgerAvailable ? captureProvisioningWrites(conn) : undefined;
 
     if (flags['dry-run'] && flags['cleanup-on-failure']) {
       this.warn(messages.getMessage('warning.cleanupIgnoredInDryRun'));
     }
     const planned = await planProvisionRequest(
-      capturedWrites?.connection ?? conn,
+      conn,
       {
         usersDef: usersPath,
         personasDef: flags['personas-def'],
@@ -247,9 +241,7 @@ export default class UserProvision extends WardenCommand<ProvisionResult> {
     const output = flags['dry-run']
       ? plan.preview
       : await applyProvisionWithAudit(conn, plan, {
-          capture: capturedWrites ?? (runId ? captureProvisioningWrites(conn) : undefined),
-          ledgerAvailable: connectedPackage?.ledgerAvailable,
-          personasDoc: ledgerPersonasDoc,
+          ledger: connectedPackage?.ledgerAvailable ? { personasDoc: ledgerPersonasDoc } : undefined,
           run: runId ? { id: runId, logDetail } : undefined,
           warn: (message) => this.warn(message),
           checkBaseVersion,

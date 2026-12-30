@@ -38,12 +38,7 @@ import {
   writeStripSnapshot,
   type PlannedStripRequest,
 } from '../userShared/stripRequest.js';
-import {
-  captureProvisioningWrites,
-  detectConnectedPackage,
-  serializeCaptureState,
-  type SerializedCaptureState,
-} from '../userShared/orgWrites.js';
+import { detectConnectedPackage } from '../userShared/orgWrites.js';
 import { applyProvisionWithAudit, insufficientLicenseError } from '../userShared/provisionLedger.js';
 import { runAccessRequest } from '../userShared/accessRequest.js';
 import { runDiffRequest, type DiffRequestResult } from '../userShared/diffRequest.js';
@@ -177,7 +172,6 @@ type ProvisionOperationPlan = {
   personaSourceLabel: string;
   failOnInsufficientLicense: boolean;
   ledger?: {
-    capture: SerializedCaptureState;
     personasDoc?: Awaited<ReturnType<typeof planProvisionRequest>>['personasDoc'];
   };
 };
@@ -423,9 +417,8 @@ const provision: WriteOperation<ProvisionOptions, ProvisionOperationPlan, Provis
         ctx.onProgress({ phase: 'plan' });
         const connection = requiredConnection(conn);
         const connectedPackage = await detectConnectedPackage(connection);
-        const capturedWrites = connectedPackage.ledgerAvailable ? captureProvisioningWrites(connection) : undefined;
         const planned = await planProvisionRequest(
-          capturedWrites?.connection ?? connection,
+          connection,
           {
             ...options,
             usersDef: ctx.resolvePath(options.usersDef),
@@ -461,9 +454,7 @@ const provision: WriteOperation<ProvisionOptions, ProvisionOperationPlan, Provis
           core,
           personaSourceLabel: planned.personaSourceLabel,
           failOnInsufficientLicense: options.failOnInsufficientLicense ?? false,
-          ...(capturedWrites
-            ? { ledger: { capture: serializeCaptureState(capturedWrites.state), personasDoc: planned.personasDoc } }
-            : {}),
+          ...(connectedPackage.ledgerAvailable ? { ledger: { personasDoc: planned.personasDoc } } : {}),
         };
       } catch (error) {
         return toOperationError(error);
@@ -473,12 +464,10 @@ const provision: WriteOperation<ProvisionOptions, ProvisionOperationPlan, Provis
       try {
         ctx.onProgress({ phase: 'apply' });
         const connection = requiredConnection(conn);
-        const capturedWrites = plan.ledger ? captureProvisioningWrites(connection, plan.ledger.capture) : undefined;
         const getMessage = provisionMessages.getMessage.bind(provisionMessages);
         // Reconciliation Run logging is oclif-only.
         const output = await applyProvisionWithAudit(connection, plan.core, {
-          capture: capturedWrites,
-          personasDoc: plan.ledger?.personasDoc,
+          ledger: plan.ledger,
           warn: (message) => ctx.notice(message),
           getMessage,
         });

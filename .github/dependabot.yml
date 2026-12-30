@@ -26,12 +26,12 @@ updates:
       npm-production:
         dependency-type: 'production'
         update-types: ['minor', 'patch']
-        # Pre-1.0 contract bumps are breaking and should be reviewed individually.
-        exclude-patterns:
-          - '@syntax-syllogism/warden-base-contract'
       npm-development:
         dependency-type: 'development'
         update-types: ['minor', 'patch']
+        # Pre-1.0 contract bumps are breaking and should be reviewed individually.
+        exclude-patterns:
+          - '@syntax-syllogism/warden-base-contract'
     ignore:
       - dependency-name: '@salesforce/dev-scripts'
       # TypeScript 7 ships no classic compiler API; typescript-eslint / ts-node /
